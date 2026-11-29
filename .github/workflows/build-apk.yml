@@ -9,14 +9,39 @@ on:
 permissions:
   contents: write
 
+# Version candidates must not be used concurrently across branches or manual runs.
+# Up to 100 waiting runs are queued instead of canceling the preceding pending run.
+concurrency:
+  group: help-csl-release-version
+  queue: max
+  cancel-in-progress: false
+
 jobs:
-  build-apk:
-    name: Сборка и подпись Android APK
+  prepare-version:
+    name: Подготовка предварительного номера
     runs-on: ubuntu-latest
     outputs:
       version_code: ${{ steps.version.outputs.version_code }}
       version_name: ${{ steps.version.outputs.version_name }}
       apk_name: ${{ steps.version.outputs.apk_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверка правил нумерации и описаний
+        run: python3 -m unittest discover -s scripts/tests -v
+      - name: Определение следующей версии по опубликованным релизам
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/next_release_version.py >> "$GITHUB_OUTPUT"
+
+  build-apk:
+    name: Сборка и подпись Android APK
+    needs: prepare-version
+    runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ needs.prepare-version.outputs.version_code }}
+      version_name: ${{ needs.prepare-version.outputs.version_name }}
+      apk_name: ${{ needs.prepare-version.outputs.apk_name }}
       apk_sha256: ${{ steps.verify_apk.outputs.apk_sha256 }}
 
     steps:
@@ -32,17 +57,6 @@ jobs:
       - name: Настройка и кэширование Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Вычисление номера версии сборки
-        id: version
-        run: |
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
-          APK_NAME="help-csl-v${VERSION_NAME}.apk"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Сборка Help-CSL версии ${VERSION_NAME} (versionCode=${VERSION_CODE})"
-
       - name: Проверка постоянного ключа подписи из репозитория
         run: |
           test -f keystore/helpdesk-release.p12
@@ -56,8 +70,8 @@ jobs:
           chmod +x gradlew
           set -o pipefail
           ./gradlew testReleaseUnitTest assembleRelease \
-            -PversionCode="${{ steps.version.outputs.version_code }}" \
-            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ needs.prepare-version.outputs.version_code }}" \
+            -PversionName="${{ needs.prepare-version.outputs.version_name }}" \
             --no-daemon 2>&1 | tee gradle-build.log || {
               grep -E "^e: |FAILED|Exception:|What went wrong:" -A 4 gradle-build.log | head -n 40 | while IFS= read -r line; do
                 echo "::error::$line"
@@ -71,24 +85,25 @@ jobs:
           mkdir -p dist
           RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -n "$RAW_APK"
-          cp "$RAW_APK" "dist/${{ steps.version.outputs.apk_name }}"
+          cp "$RAW_APK" "dist/${{ needs.prepare-version.outputs.apk_name }}"
 
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --verbose --print-certs "dist/${{ steps.version.outputs.apk_name }}"
+          "$APKSIGNER" verify --verbose --print-certs "dist/${{ needs.prepare-version.outputs.apk_name }}"
 
-          APK_SHA256=$(sha256sum "dist/${{ steps.version.outputs.apk_name }}" | awk '{print $1}')
+          APK_SHA256=$(sha256sum "dist/${{ needs.prepare-version.outputs.apk_name }}" | awk '{print $1}')
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Загрузка APK в артефакты GitHub Actions
         uses: actions/upload-artifact@v4
         with:
-          name: help-csl-android-apk
-          path: dist/${{ steps.version.outputs.apk_name }}
+          name: help-csl-android-candidate
+          path: dist/${{ needs.prepare-version.outputs.apk_name }}
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
 
   build-windows:
     name: Сборка Windows Desktop setup.exe
+    needs: prepare-version
     runs-on: windows-latest
     outputs:
       exe_sha256: ${{ steps.package_setup.outputs.exe_sha256 }}
@@ -110,8 +125,8 @@ jobs:
       - name: Сборка автономного образа Windows (Compose Desktop + встроенная JRE)
         shell: pwsh
         run: |
-          $versionCode = 1000 + [int]$env:GITHUB_RUN_NUMBER
-          $versionName = "1.0.$($env:GITHUB_RUN_NUMBER)"
+          $versionCode = "${{ needs.prepare-version.outputs.version_code }}"
+          $versionName = "${{ needs.prepare-version.outputs.version_name }}"
           Write-Host "Сборка Help-CSL Windows v$versionName (versionCode=$versionCode)"
           .\gradlew.bat -p windows-desktop test createDistributable `
             "-PversionCode=$versionCode" `
@@ -135,7 +150,7 @@ jobs:
         id: package_setup
         shell: pwsh
         run: |
-          $versionName = "1.0.$($env:GITHUB_RUN_NUMBER)"
+          $versionName = "${{ needs.prepare-version.outputs.version_name }}"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
@@ -173,16 +188,16 @@ jobs:
       - name: Загрузка setup.exe в артефакты GitHub Actions
         uses: actions/upload-artifact@v4
         with:
-          name: help-csl-windows-setup
+          name: help-csl-windows-candidate
           path: |
             dist-win/setup.exe
             dist-win/${{ steps.package_setup.outputs.versioned_exe_name }}
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
 
   publish-release:
     name: Публикация релиза (Android APK + Windows setup.exe)
-    needs: [build-apk, build-windows]
+    needs: [prepare-version, build-apk, build-windows]
     runs-on: ubuntu-latest
 
     steps:
@@ -198,13 +213,13 @@ jobs:
       - name: Скачивание собранного Android APK
         uses: actions/download-artifact@v4
         with:
-          name: help-csl-android-apk
+          name: help-csl-android-candidate
           path: release-assets
 
       - name: Скачивание собранного Windows setup.exe
         uses: actions/download-artifact@v4
         with:
-          name: help-csl-windows-setup
+          name: help-csl-windows-candidate
           path: release-assets
 
       - name: Публикация единого GitHub Release
@@ -229,6 +244,8 @@ jobs:
           test -n "$SETUP_FILE"
           test -n "$VERSIONED_EXE_FILE"
 
+          # Recheck after both builds; another publisher or a failed-only rerun may have consumed it.
+          python3 scripts/next_release_version.py --verify "$TAG"
           python3 scripts/release_changes.py "$TAG" > release-notes.md
           cat <<EOF >> release-notes.md
 
@@ -237,7 +254,7 @@ jobs:
           - 📱 [Android ${APK_NAME}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME})
 
           ### Сведения о сборке
-          - Версия: ${TAG}, versionCode: ${VERSION_CODE}, коммит: ${SHORT_SHA}.
+          - Версия: ${TAG}, versionCode=${VERSION_CODE}, коммит: ${SHORT_SHA}.
           - Android APK подписан постоянным ключом; обновление устанавливается поверх предыдущей версии.
           - SHA-256 APK: \`${APK_SHA}\`
           - SHA-256 setup.exe: \`${EXE_SHA}\`
@@ -256,4 +273,9 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
             --title "Help-CSL ${TAG} (Android APK + Windows setup.exe)" \
-            --notes-file release-notes.md
+            --notes-file release-notes.md \
+            --draft
+
+          # A draft is not a published/numbered release. Publish only after all assets are uploaded.
+          python3 scripts/verify_release_assets.py "$TAG" "$APK_NAME" "setup.exe" "$EXE_NAME"
+          gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --draft=false
