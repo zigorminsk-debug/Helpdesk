@@ -1,5 +1,7 @@
 # Архитектура и пофайловая карта репозитория Help-CSL
 
+История версий: `docs/release-history.json` — проверенный исторический снимок; `scripts/create_release_history.py` при CI дополняет его опубликованными описаниями и формирует единый `domain/ProgramReleaseHistory.kt` для обеих платформ. `shared/ProgramAboutView.kt` показывает его во встроенных гайдах без сети. Исходный снимок для локальной сборки может быть старее CI.
+
 Локальный подбор решений: `domain/LocalRecommendations.kt` (ранжирование по подтверждённым примерам и отзывам), `shared/LocalRecommendationsView.kt` (карточка), Android SettingsRepository и отдельное Windows AES-GCM хранилище. Без синхронизации; область разделена по Jira и логину.
 
 Этот документ описывает полную структуру исходного кода **Help-CSL**, механизм переиспользования общего Kotlin-ядра между **Android** и **Windows Desktop**, потоки состояния и локальные хранилища.

@@ -1539,6 +1539,7 @@ fun DesktopFullGuideDialog(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        com.helpdesk.jiraagent.shared.ProgramAboutView(version, search)
                         filtered.forEach { (title, body) ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),

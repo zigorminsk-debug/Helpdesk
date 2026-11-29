@@ -754,6 +754,7 @@ fun AppFullGuideDialog(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        com.helpdesk.jiraagent.shared.ProgramAboutView(com.helpdesk.jiraagent.BuildConfig.VERSION_NAME, query)
                         filteredSections.forEach { sec ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
