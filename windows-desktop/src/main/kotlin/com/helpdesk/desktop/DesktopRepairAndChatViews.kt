@@ -106,6 +106,7 @@ fun DesktopRepairWorkspace(
     if (showEditor && editingItem != null) {
         RepairItemEditorWorkspace(
             initial = editingItem!!,
+            historyItems = state.repairItems,
             clientsDirectory = state.clientsDirectory,
             isLoadingClients = state.isLoadingClientsDirectory,
             onRefreshClients = { controller.refreshClientsDirectory(silent = false) },
@@ -436,6 +437,9 @@ private fun RepairItemDesktopCard(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
+            com.helpdesk.jiraagent.domain.RepairHistory.warrantyLabel(item.warrantyUntil)?.let { label ->
+                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
             Text(
                 text = "Неисправность: ${item.reportedDefect.ifBlank { "—" }}",
                 fontSize = 12.5.sp,
@@ -531,6 +535,7 @@ private fun RepairItemDesktopCard(
 @Composable
 private fun RepairItemEditorWorkspace(
     initial: RepairEquipmentItem,
+    historyItems: List<RepairEquipmentItem>,
     clientsDirectory: List<ClientDirectoryEntry>,
     isLoadingClients: Boolean,
     onRefreshClients: () -> Unit,
@@ -543,6 +548,7 @@ private fun RepairItemEditorWorkspace(
     var category by remember { mutableStateOf(initial.deviceCategory) }
     var model by remember { mutableStateOf(initial.deviceModel) }
     var serial by remember { mutableStateOf(initial.serialNumber) }
+    var warrantyUntil by remember { mutableStateOf(initial.warrantyUntil.orEmpty()) }
     var accessories by remember { mutableStateOf(initial.accessories) }
     var externalCond by remember { mutableStateOf(initial.externalCondition) }
     var defect by remember { mutableStateOf(initial.reportedDefect) }
@@ -554,7 +560,7 @@ private fun RepairItemEditorWorkspace(
     val matchingClients = remember(clientsDirectory, clientName) {
         ClientDirectoryCodec.filterSuggestions(clientsDirectory, clientName, limit = 30)
     }
-    val canSave = clientName.isNotBlank() && (model.isNotBlank() || defect.isNotBlank())
+    val canSave = clientName.isNotBlank() && (model.isNotBlank() || defect.isNotBlank()) && com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil)
     val editorScrollState = rememberScrollState()
 
     val submitSave: () -> Unit = {
@@ -565,6 +571,7 @@ private fun RepairItemEditorWorkspace(
                 deviceCategory = category.trim(),
                 deviceModel = model.trim(),
                 serialNumber = serial.trim(),
+                warrantyUntil = warrantyUntil.trim().ifBlank { null },
                 accessories = accessories.trim(),
                 externalCondition = externalCond.trim(),
                 reportedDefect = defect.trim(),
@@ -824,6 +831,17 @@ private fun RepairItemEditorWorkspace(
                             modifier = Modifier.weight(0.75f)
                         )
                     }
+
+                    OutlinedTextField(
+                        value = warrantyUntil,
+                        onValueChange = { warrantyUntil = it.take(10) },
+                        label = { Text("Гарантия до (ДД.ММ.ГГГГ), необязательно") },
+                        isError = !com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil),
+                        supportingText = { if (!com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil)) Text("Введите корректную дату или оставьте поле пустым") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    com.helpdesk.jiraagent.shared.RepairHistoryView(historyItems, serial, initial.id)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

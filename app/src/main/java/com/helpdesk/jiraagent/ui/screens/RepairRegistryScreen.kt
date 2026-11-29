@@ -260,6 +260,7 @@ fun RepairRegistryScreen(
     editingItem?.let { draft ->
         RepairEquipmentEditorDialog(
             initial = draft,
+            historyItems = items,
             isNewIntake = isCreatingNew,
             defaultEngineer = engineerDisplayName,
             clientDirectory = clientDirectory,
@@ -746,6 +747,10 @@ private fun RepairEquipmentCard(
                 fontWeight = FontWeight.SemiBold
             )
 
+            com.helpdesk.jiraagent.domain.RepairHistory.warrantyLabel(item.warrantyUntil)?.let { label ->
+                Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            }
+
             // Row 3: Smaller metadata row (REM-number, linked Jira key chip, S/N, Shelf)
             Row(
                 modifier = Modifier
@@ -1017,6 +1022,7 @@ private fun RepairEquipmentCard(
 @Composable
 fun RepairEquipmentEditorDialog(
     initial: RepairEquipmentItem,
+    historyItems: List<RepairEquipmentItem>,
     isNewIntake: Boolean,
     defaultEngineer: String,
     clientDirectory: List<ClientDirectoryEntry> = emptyList(),
@@ -1032,6 +1038,7 @@ fun RepairEquipmentEditorDialog(
     var category by rememberSaveable(initial.id) { mutableStateOf(initial.deviceCategory.ifBlank { "Ноутбук" }) }
     var model by rememberSaveable(initial.id) { mutableStateOf(initial.deviceModel) }
     var serial by rememberSaveable(initial.id) { mutableStateOf(initial.serialNumber) }
+    var warrantyUntil by rememberSaveable(initial.id) { mutableStateOf(initial.warrantyUntil.orEmpty()) }
     var clientName by rememberSaveable(initial.id) { mutableStateOf(initial.clientName) }
     var showClientPicker by rememberSaveable(initial.id) { mutableStateOf(false) }
     var showAllClientsInPicker by rememberSaveable(initial.id) { mutableStateOf(false) }
@@ -1299,6 +1306,17 @@ fun RepairEquipmentEditorDialog(
                         }
                     }
                 )
+
+                OutlinedTextField(
+                    value = warrantyUntil,
+                    onValueChange = { warrantyUntil = it.take(10) },
+                    label = { Text("Гарантия до (ДД.ММ.ГГГГ), необязательно") },
+                    isError = !com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil),
+                    supportingText = { if (!com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil)) Text("Введите корректную дату или оставьте поле пустым") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                com.helpdesk.jiraagent.shared.RepairHistoryView(historyItems, serial, initial.id)
 
                 val effectiveFilterQuery = if (browseAllClientsMode) "" else clientName
                 val clientSuggestions = remember(clientDirectory, effectiveFilterQuery) {
@@ -1663,10 +1681,15 @@ fun RepairEquipmentEditorDialog(
                             Toast.makeText(context, "Укажите модель или неисправность оборудования", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
+                        if (!com.helpdesk.jiraagent.domain.RepairHistory.validDate(warrantyUntil)) {
+                            Toast.makeText(context, "Введите корректную дату гарантии", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
                         val saved = initial.copy(
                             deviceCategory = category.trim().ifBlank { "Другое" },
                             deviceModel = model.trim(),
                             serialNumber = serial.trim(),
+                            warrantyUntil = warrantyUntil.trim().ifBlank { null },
                             clientName = clientName.trim(),
                             clientPhone = clientPhone.trim(),
                             linkedTicketKey = linkedTicketKey.trim().uppercase(),

@@ -157,6 +157,7 @@ private data class TabItemSpec(
 @Composable
 fun TicketsScreen(
     tickets: List<HelpdeskTicket>,
+    clientDirectory: List<com.helpdesk.jiraagent.model.ClientDirectoryEntry>,
     postponedTickets: List<PostponedTicket>,
     offlineQueuedActions: List<OfflineQueuedAction>,
     appSettings: AppSettings,
@@ -278,6 +279,9 @@ fun TicketsScreen(
     if (showCreateDialog) {
         CreateTicketDialog(
             defaultProjectKey = defaultProjectKey,
+            tickets = tickets,
+            clientDirectory = clientDirectory,
+            appSettings = appSettings,
             isCreating = isCreatingTicket,
             onDismiss = { showCreateDialog = false },
             onCreate = { proj, type, sum, desc, selfAssign ->

@@ -74,7 +74,9 @@ data class RepairEquipmentItem(
     val deletedBy: String? = null,
     val deletedAtEpochMs: Long? = null,
     val deleteReason: String? = null,
-    val pendingRemoteSync: Boolean = true
+    val pendingRemoteSync: Boolean = true,
+    // Nullable for records written by older versions. Date is an explicitly entered dd.MM.yyyy.
+    val warrantyUntil: String? = null
 )
 
 object RepairEquipmentCodec {

@@ -1171,6 +1171,7 @@ private fun HelpdeskMainRoot(viewModel: MainViewModel) {
             when (currentTab) {
                 BottomDestination.TICKETS -> TicketsScreen(
                     tickets = tickets,
+                    clientDirectory = clientDirectory,
                     postponedTickets = postponedTickets,
                     offlineQueuedActions = offlineQueuedActions,
                     appSettings = appSettings,

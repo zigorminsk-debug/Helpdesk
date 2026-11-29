@@ -1325,6 +1325,9 @@ private fun AndroidClientHistoryItemRow(
 @Composable
 fun CreateTicketDialog(
     defaultProjectKey: String,
+    tickets: List<com.helpdesk.jiraagent.model.HelpdeskTicket>,
+    clientDirectory: List<com.helpdesk.jiraagent.model.ClientDirectoryEntry>,
+    appSettings: com.helpdesk.jiraagent.model.AppSettings,
     isCreating: Boolean,
     onDismiss: () -> Unit,
     onCreate: (projectKey: String, issueType: String, summary: String, description: String, assignToSelf: Boolean) -> Unit
@@ -1358,7 +1361,7 @@ fun CreateTicketDialog(
         onDismissRequest = onDismiss,
         title = { Text("Новая заявка в Jira", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = projectKey,
@@ -1428,6 +1431,10 @@ fun CreateTicketDialog(
                         }
                     }
                 )
+
+                com.helpdesk.jiraagent.shared.CallTicketPrefillView(tickets, clientDirectory, appSettings) { text ->
+                    description = listOf(description.trim(), text).filter { it.isNotBlank() }.joinToString("\n")
+                }
 
                 OutlinedTextField(
                     value = description,

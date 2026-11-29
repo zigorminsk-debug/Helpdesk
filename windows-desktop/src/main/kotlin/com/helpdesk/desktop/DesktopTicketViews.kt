@@ -788,6 +788,9 @@ fun DesktopTicketsWorkspace(
     if (showCreateDialog) {
         CreateTicketDialog(
             defaultProject = state.filterSettings.projectKeys.split(',').firstOrNull()?.trim().orEmpty().ifBlank { "CSL" },
+            tickets = state.tickets,
+            clientDirectory = state.clientsDirectory,
+            appSettings = state.settings,
             onDismiss = { showCreateDialog = false },
             onCreate = { proj, type, sum, desc, self ->
                 showCreateDialog = false
@@ -3699,6 +3702,9 @@ private fun CompletionActPdfDialog(
 @Composable
 private fun CreateTicketDialog(
     defaultProject: String,
+    tickets: List<HelpdeskTicket>,
+    clientDirectory: List<com.helpdesk.jiraagent.model.ClientDirectoryEntry>,
+    appSettings: com.helpdesk.jiraagent.model.AppSettings,
     onDismiss: () -> Unit,
     onCreate: (String, String, String, String, Boolean) -> Unit
 ) {
@@ -3736,6 +3742,9 @@ private fun CreateTicketDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                com.helpdesk.jiraagent.shared.CallTicketPrefillView(tickets, clientDirectory, appSettings) { text ->
+                    description = listOf(description.trim(), text).filter { it.isNotBlank() }.joinToString("\n")
+                }
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
