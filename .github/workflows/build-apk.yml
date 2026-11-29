@@ -186,6 +186,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Получение истории и тегов для описания изменений
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Проверка формирования описания релиза
+        run: python3 -m unittest discover -s scripts/tests -v
+
       - name: Скачивание собранного Android APK
         uses: actions/download-artifact@v4
         with:
@@ -220,30 +229,19 @@ jobs:
           test -n "$SETUP_FILE"
           test -n "$VERSIONED_EXE_FILE"
 
-          cat <<EOF > release-notes.md
-          **Help-CSL v${VERSION_NAME}** (\`versionCode=${VERSION_CODE}\`, коммит \`${SHORT_SHA}\` из ветки \`${GITHUB_REF_NAME}\`) — кроссплатформенное рабочее место системного администратора, диспетчера и выездного инженера техподдержки **Jira Server / Data Center** и **Jira Cloud (JSM)** в корпоративном стиле \`csl.by\`.
+          python3 scripts/release_changes.py "$TAG" > release-notes.md
+          cat <<EOF >> release-notes.md
 
           ### 📥 Установочные файлы
-          - 💻 **Windows 10 / 11 (x64)**: [Скачать **setup.exe**](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/setup.exe) *(зеркало: [\`${EXE_NAME}\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${EXE_NAME}))*
-          - 📱 **Android 8.0+**: [Скачать **${APK_NAME}**](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME})
+          - 💻 [Windows setup.exe](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/setup.exe) ([версия с номером](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${EXE_NAME}))
+          - 📱 [Android ${APK_NAME}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME})
 
-          ### 📱 Android (\`${APK_NAME}\`)
-          - Подписан постоянным ключом \`keystore/helpdesk-release.p12\` — устанавливается **поверх предыдущей версии** без удаления и без потери настроек.
+          ### Сведения о сборке
+          - Версия: ${TAG}, versionCode: ${VERSION_CODE}, коммит: ${SHORT_SHA}.
+          - Android APK подписан постоянным ключом; обновление устанавливается поверх предыдущей версии.
           - SHA-256 APK: \`${APK_SHA}\`
-          - Системный определитель номера клиента (\`Caller ID\`), окно списания звонка в \`Worklog\`, камерный сканер 1D/2D штрихкодов \`S/N\`, генерация А4 PDF-акта с росписью клиента пальцем на экране, маршрут в Навигатор, голосовой ввод \`🎤\`, двойной вывод звука (динамик + Bluetooth-гарнитура на MIUI/HyperOS), офлайн-очередь, виджет \`4×2\` и плитка быстрых настроек.
-
-          ### 💻 Windows 10 / 11 (\`setup.exe\` / \`${EXE_NAME}\`)
-          - Автономный инсталлятор Inno Setup со встроенной средой исполнения (\`jpackage\` + JRE 17): **установка Java и права администратора не требуются**.
-          - Системный трей Windows, автозапуск и всплывающие баннеры справа внизу с кнопкой **«▶ В работу»**.
-          - 1-клик запуск **AnyDesk / RustDesk / RDP (\`mstsc\`) / SSH**, звонки через **SIP-софтфон (\`tel:\`)**, чаты **Telegram / Viber / WhatsApp**, мгновенная отправка скриншотов **\`Win + Shift + S\`** прямо из буфера обмена в Jira и печать кириллических квитанций/актов А4 PDF.
-          - Контрольная сумма setup.exe (256-bit): \`${EXE_SHA}\`
-
-          ### 🔄 Единые возможности экосистемы Help-CSL
-          - **База знаний Confluence \`📘 Wiki\` (\`https://w.csl.by\`)**: встроенная вкладка с автоматическим входом по тем же учётным данным Jira (без повторного ввода логина/пароля), деревом пространств, CQL-поиском, копированием ячеек таблиц реквизитов в 1 клик, просмотром схем/вложений, встроенным \`WebView\` на Android и SSO-переходом в браузер на Windows.
-          - **Очереди, Секундомер, Техпаспорт клиента и База решений**: вкладки *«Новые»*, *«В работе»*, *«Закрытые»* и *«Сервисные»*, живой секундомер работ \`⏱\` в карточке заявки, синхронизируемый между всеми инженерами **«🏢 Техпаспорт клиента»**, глобальный поиск по архиву решённых тикетов **«📚 База решений»**, мини-превью скриншотов с зум-лайтбоксом и лента **Habr.com** со встроенной читалкой статей.
-          - **Мастерская «В ремонт» (\`REM-1001+\`)**: учёт принятой техники, автоподгрузка справочника клиентов из Jira, печать **QR-этикеток \`58×40 мм\`** для термопринтера, автооткрытие карточки по сканированию QR камерой смартфона, уведомление клиента **«📣 Готово к выдаче»** в Telegram/Viber/WhatsApp/Jira, раздел **«🗑 Удалённые»** и выгрузка в Excel (\`.csv\`).
-          - **Инструменты сисадмина (\`🛠\`), Чат со скриншотами и Аналитика PDF/CSV**: встроенный \`Wake-on-LAN\`, калькулятор подсетей \`IPv4/CIDR\`, генератор паролей, мониторинг \`SSL & Host Watchlist\`, внутренний **«Чат»** с отправкой скриншотов (\`Ctrl+V\` / галерея) и \`@упоминаниями\` коллег, а также отчёты смены за 1/7/30 дней в **PDF** и **Excel CSV**.
-          - 📖 Полная документация: [README.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/README.md) · [GUIDE.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/GUIDE.md)
+          - SHA-256 setup.exe: \`${EXE_SHA}\`
+          - [Руководство пользователя](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/GUIDE.md)
           EOF
 
           {
