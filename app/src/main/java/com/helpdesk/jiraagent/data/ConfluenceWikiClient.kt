@@ -917,10 +917,9 @@ class ConfluenceWikiClient {
                 ?: bodyObj?.optObj("storage")?.optStr("value").orEmpty()
 
             val inlineTabs = ConfluenceHtmlParser.parseInlineTabs(htmlBody, baseRoot)
-            val parsedBlocks = ConfluenceHtmlParser.parseHtmlToBlocks(
-                rawHtml = htmlBody,
-                baseRoot = baseRoot,
-                hasNativeChildPages = childPages.isNotEmpty()
+            val parsedBlocks = ConfluenceHtmlParser.parsePageMainBlocks(
+                rawHtml = htmlBody, baseRoot = baseRoot,
+                hasNativeChildPages = childPages.isNotEmpty(), hasInlineTabs = inlineTabs.isNotEmpty()
             )
 
             val attachments = fetchPageAttachments(pageId, settings).getOrDefault(emptyList())
@@ -1264,10 +1263,9 @@ class ConfluenceWikiClient {
 
                     val inlineTabs = ConfluenceHtmlParser.parseInlineTabs(htmlBody, baseRoot)
                     // Parse temporarily with hasNativeChildPages = true for childpages-macro cleanup if children exist later
-                    val tempBlocks = ConfluenceHtmlParser.parseHtmlToBlocks(
-                        rawHtml = htmlBody,
-                        baseRoot = baseRoot,
-                        hasNativeChildPages = true
+                    val tempBlocks = ConfluenceHtmlParser.parsePageMainBlocks(
+                        rawHtml = htmlBody, baseRoot = baseRoot,
+                        hasNativeChildPages = true, hasInlineTabs = inlineTabs.isNotEmpty()
                     )
 
                     val attachments = obj.optObj("children")
@@ -1842,6 +1840,18 @@ object ConfluenceHtmlParser {
         return segments
     }
 
+    /** Retain content outside tabs without duplicating tab bodies in the main page. */
+    fun parsePageMainBlocks(rawHtml: String, baseRoot: String, hasNativeChildPages: Boolean, hasInlineTabs: Boolean): List<ConfluenceBlock> {
+        if (!hasInlineTabs) return parseHtmlToBlocks(rawHtml, baseRoot, hasNativeChildPages)
+        val document = org.jsoup.Jsoup.parseBodyFragment(rawHtml)
+        val tabNames = setOf("localtab", "ui-tab", "tab-page", "auitabspage")
+        document.select("*").filter { element ->
+            element.hasClass("tabs-pane") || element.hasClass("tabs-menu") ||
+                (element.normalName() == "ac:structured-macro" && element.attr("ac:name").lowercase(Locale.ROOT) in tabNames)
+        }.forEach { it.remove() }
+        return parseHtmlToBlocks(document.body().html(), baseRoot, hasNativeChildPages)
+    }
+
     fun parseHtmlToBlocks(
         rawHtml: String,
         baseRoot: String,
@@ -1969,36 +1979,51 @@ object ConfluenceHtmlParser {
         return ConfluenceBlock.Image(url = fullUrl, alt = caption.orEmpty(), caption = caption)
     }
 
+    /** HTML rows/cells must be read structurally: nested tables and merged cells defeat regex parsing. */
     private fun parseTable(tableHtml: String): ConfluenceBlock.Table? {
-        val allRows = mutableListOf<Pair<Boolean, List<String>>>()
-        for (tr in TR_REGEX.findAll(tableHtml)) {
-            val rowHtml = tr.groupValues[1]
-            var hasTh = false
-            val cells = mutableListOf<String>()
-            for (cell in TH_TD_REGEX.findAll(rowHtml)) {
-                if (cell.groupValues[1].equals("th", ignoreCase = true)) {
-                    hasTh = true
+        val root = org.jsoup.Jsoup.parseBodyFragment(tableHtml).selectFirst("table") ?: return null
+        val rows = root.select("tr").filter { it.parents().firstOrNull { parent -> parent.normalName() == "table" } === root }
+        // Bound both dimensions and spans to avoid excessive allocation from malformed pages.
+        val maxRows = 2000
+        val maxCols = 200
+        require(rows.size <= maxRows) { "Таблица превышает предел $maxRows строк; откройте страницу в Web" }
+        val occupied = HashMap<Int, MutableMap<Int, String>>()
+        val grid = mutableListOf<List<String>>()
+        var firstIsHeader = false
+        for ((rowIndex, row) in rows.withIndex()) {
+            val values = occupied.remove(rowIndex) ?: mutableMapOf()
+            var column = 0
+            val cells = row.children().filter { it.normalName() == "th" || it.normalName() == "td" }
+            if (rowIndex == 0) firstIsHeader = cells.any { it.normalName() == "th" }
+            for (cell in cells) {
+                val requestedColspan = (cell.attr("colspan").toIntOrNull() ?: 1).coerceAtLeast(1)
+                require(requestedColspan <= maxCols) { "Слишком широкая таблица; откройте страницу в Web" }
+                while (column < maxCols && (column until minOf(column + requestedColspan, maxCols)).any { values.containsKey(it) }) column++
+                require(column + requestedColspan <= maxCols) { "Таблица превышает предел $maxCols столбцов; откройте страницу в Web" }
+                val cellClone = cell.clone()
+                // Inner tables remain readable as cell text but never contribute rows to the outer table.
+                val text = cleanTextPreservingNewlines(cellClone.html()
+                    .replace(Regex("</t[dh]\\s*>", RegexOption.IGNORE_CASE), " | ")
+                    .replace(Regex("</tr\\s*>", RegexOption.IGNORE_CASE), "<br>" )).trim()
+                val colspan = requestedColspan
+                val rowspan = (cell.attr("rowspan").toIntOrNull() ?: 1).coerceIn(1, rows.size - rowIndex)
+                for (c in column until column + colspan) {
+                    if (!values.containsKey(c)) values[c] = text
+                    for (r in rowIndex + 1 until rowIndex + rowspan) {
+                        occupied.getOrPut(r) { mutableMapOf() }.putIfAbsent(c, text)
+                    }
                 }
-                cells.add(cleanTextPreservingNewlines(cell.groupValues[2]))
+                column += colspan
             }
-            if (cells.any { it.isNotEmpty() }) {
-                allRows.add(hasTh to cells)
-            }
+            val width = (values.keys.maxOrNull() ?: -1) + 1
+            grid.add(List(width) { values[it].orEmpty() })
         }
-        if (allRows.isEmpty()) return null
-        val colCount = allRows.maxOf { it.second.size }.coerceAtLeast(1)
-        fun pad(row: List<String>) = List(colCount) { idx -> row.getOrElse(idx) { "" } }
-
-        val headers: List<String>
-        val bodyRows: List<List<String>>
-        if (allRows.first().first) {
-            headers = pad(allRows.first().second)
-            bodyRows = allRows.drop(1).map { pad(it.second) }
-        } else {
-            headers = emptyList()
-            bodyRows = allRows.map { pad(it.second) }
-        }
-        return ConfluenceBlock.Table(headers = headers, rows = bodyRows)
+        if (grid.isEmpty()) return null
+        val columns = grid.maxOfOrNull { it.size } ?: 0
+        if (columns == 0) return null
+        val padded = grid.map { row -> List(columns) { row.getOrElse(it) { "" } } }
+        return if (firstIsHeader) ConfluenceBlock.Table(padded.first(), padded.drop(1))
+        else ConfluenceBlock.Table(emptyList(), padded)
     }
 
     fun cleanText(raw: String): String {

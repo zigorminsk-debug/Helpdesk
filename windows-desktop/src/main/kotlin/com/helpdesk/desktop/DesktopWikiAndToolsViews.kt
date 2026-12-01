@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.helpdesk.jiraagent.data.ConfluenceAttachment
+import com.helpdesk.jiraagent.data.ConfluenceHtmlParser
 import com.helpdesk.jiraagent.data.ConfluenceBlock
 import com.helpdesk.jiraagent.data.ConfluenceCalloutKind
 import com.helpdesk.jiraagent.data.ConfluencePageDetail
@@ -153,7 +154,7 @@ fun DesktopWikiWorkspace(
                         value = searchInput,
                         onValueChange = {
                             searchInput = it
-                            if (it.isBlank()) controller.searchWikiPages("")
+                            controller.invalidateWikiSearch(it)
                         },
                         placeholder = {
                             Text(
@@ -181,6 +182,8 @@ fun DesktopWikiWorkspace(
                         Text("Найти", fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                 }
+
+                Text(if (state.wikiOfflinePagesCount > 0) "Нажмите «Найти»: все слова по сохранённым страницам и таблицам всех пространств; вложения не ищутся." else "Без сохранённой базы поиск выполняется на сервере в выбранном пространстве.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 // Spaces strip (CSL first, Recent at end) — mouse-wheel + ◀/▶ buttons + HorizontalScrollbar
                 if (state.wikiSpaces.isNotEmpty()) {
@@ -362,12 +365,7 @@ fun DesktopWikiWorkspace(
                 val isSearchMode = state.wikiSearchResults != null
                 val basePages = remember(state.wikiSearchResults, state.wikiPages, searchInput, isSearchMode) {
                     val raw = state.wikiSearchResults ?: state.wikiPages
-                    if (!isSearchMode && searchInput.isNotBlank()) {
-                        val q = searchInput.trim()
-                        raw.filter { it.title.contains(q, ignoreCase = true) }
-                    } else {
-                        raw
-                    }
+                    raw
                 }
 
                 val availableLetters = remember(basePages, state.selectedWikiSpaceKey, isSearchMode) {
@@ -422,8 +420,8 @@ fun DesktopWikiWorkspace(
                     }
                 }
 
-                val displayedPages = remember(basePages, selectedLetter) {
-                    if (selectedLetter == null) basePages
+                val displayedPages = remember(basePages, selectedLetter, isSearchMode) {
+                    if (selectedLetter == null || isSearchMode) basePages
                     else basePages.filter { ConfluenceWikiClient.firstAlphabetLetter(it.title) == selectedLetter }
                 }
 
@@ -601,7 +599,7 @@ private fun WikiTreeNodeItem(
                     )
                     if (page.excerpt.isNotBlank() && isSearchMode) {
                         Text(
-                            text = page.excerpt,
+                            text = listOf(page.spaceName.ifBlank { page.spaceKey }, page.excerpt).filter { it.isNotBlank() }.joinToString(" · "),
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -927,7 +925,8 @@ private fun ConfluencePageReaderPane(
         } else {
             val blocksToRender = if (detail.inlineTabs.isNotEmpty()) {
                 val safeIdx = activeInlineTabIdx.coerceIn(0, detail.inlineTabs.lastIndex)
-                detail.inlineTabs[safeIdx].blocks
+                val main = detail.blocks.filterNot { it is ConfluenceBlock.Paragraph && (it.text == ConfluenceHtmlParser.EMPTY_PAGE_PLACEHOLDER || it.text == ConfluenceHtmlParser.NO_TEXT_PLACEHOLDER) }
+                main + detail.inlineTabs[safeIdx].blocks
             } else {
                 detail.blocks
             }
@@ -1176,7 +1175,7 @@ private fun ConfluenceBlockView(
                                     val cellText = block.headers.getOrNull(c).orEmpty()
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(min = 140.dp, max = 280.dp)
+                                            .width(200.dp)
                                             .padding(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
                                         Text(
@@ -1196,7 +1195,7 @@ private fun ConfluenceBlockView(
                                     val cellVal = row.getOrNull(c).orEmpty()
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(min = 140.dp, max = 280.dp)
+                                            .width(200.dp)
                                             .clickable(enabled = cellVal.isNotBlank()) {
                                                 WindowsExternalLaunchers.copyToClipboard(cellVal)
                                                 onCopied("Скопировано: ${cellVal.take(28)}")

@@ -361,7 +361,7 @@ fun ConfluenceWikiScreen(
                         searchInput = searchInput,
                         onSearchChange = {
                             searchInput = it
-                            if (it.isBlank()) viewModel.searchWikiPages("")
+                            viewModel.invalidateWikiSearch(it)
                         },
                         onSubmitSearch = { viewModel.searchWikiPages(searchInput) },
                         onSwitchToWebView = { mode = WikiDisplayMode.WEBVIEW },
@@ -413,6 +413,8 @@ private fun ConfluenceAndroidBrowserList(
             },
             modifier = Modifier.fillMaxWidth()
         )
+
+        Text(if (wikiState.offlinePagesCount > 0) "Нажмите поиск: все слова по сохранённым страницам и таблицам всех пространств; вложения не ищутся." else "Без сохранённой базы поиск выполняется на сервере в выбранном пространстве.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         if (wikiState.spaces.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -532,12 +534,7 @@ private fun ConfluenceAndroidBrowserList(
         val isServerSearch = wikiState.searchResults != null
         val baseList = remember(wikiState.searchResults, wikiState.pages, searchInput) {
             val raw = wikiState.searchResults ?: wikiState.pages
-            if (!isServerSearch && searchInput.isNotBlank()) {
-                val q = searchInput.trim()
-                raw.filter { it.title.contains(q, ignoreCase = true) }
-            } else {
-                raw
-            }
+            raw
         }
 
         val availableLetters = remember(baseList, wikiState.selectedSpaceKey, isServerSearch) {
@@ -593,8 +590,8 @@ private fun ConfluenceAndroidBrowserList(
             )
         }
 
-        val displayedList = remember(baseList, selectedLetter) {
-            if (selectedLetter == null) baseList
+        val displayedList = remember(baseList, selectedLetter, isServerSearch) {
+            if (selectedLetter == null || isServerSearch) baseList
             else baseList.filter { ConfluenceWikiClient.firstAlphabetLetter(it.title) == selectedLetter }
         }
 
@@ -693,7 +690,7 @@ private fun AndroidWikiClientEntryCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = if (isSearch && page.excerpt.isNotBlank()) {
-                    page.excerpt
+                    listOf(page.spaceName.ifBlank { page.spaceKey }, page.excerpt).filter { it.isNotBlank() }.joinToString(" · ")
                 } else {
                     listOfNotNull(
                         page.spaceName.ifBlank { page.spaceKey }.takeIf { it.isNotBlank() },
@@ -1003,7 +1000,8 @@ private fun ConfluenceAndroidPageReader(
             // Sub-tab Content ("её состав"): tables, code, text, inline Confluence UI tabs, images, attachments
             val blocksToRender = if (detail.inlineTabs.isNotEmpty()) {
                 val safeIdx = activeInlineTabIdx.coerceIn(0, detail.inlineTabs.lastIndex)
-                detail.inlineTabs[safeIdx].blocks
+                val main = detail.blocks.filterNot { it is ConfluenceBlock.Paragraph && (it.text == ConfluenceHtmlParser.EMPTY_PAGE_PLACEHOLDER || it.text == ConfluenceHtmlParser.NO_TEXT_PLACEHOLDER) }
+                main + detail.inlineTabs[safeIdx].blocks
             } else {
                 detail.blocks
             }
@@ -1166,7 +1164,7 @@ private fun AndroidConfluenceBlockView(
                     if (block.headers.isNotEmpty()) {
                         Row(modifier = Modifier.background(CslMidnight)) {
                             for (c in 0 until cols) {
-                                Box(modifier = Modifier.widthIn(min = 125.dp, max = 240.dp).padding(8.dp)) {
+                                Box(modifier = Modifier.width(180.dp).padding(8.dp)) {
                                     Text(block.headers.getOrNull(c).orEmpty(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
@@ -1183,7 +1181,7 @@ private fun AndroidConfluenceBlockView(
                                 val v = row.getOrNull(c).orEmpty()
                                 Box(
                                     modifier = Modifier
-                                        .widthIn(min = 125.dp, max = 240.dp)
+                                        .width(180.dp)
                                         .clickable(enabled = v.isNotBlank()) { copyText(v, "Ячейка") }
                                         .padding(8.dp)
                                 ) {

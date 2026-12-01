@@ -36,6 +36,31 @@ import org.junit.Test
 class ConfluenceWikiAndNineFeaturesTest {
 
     @Test
+    fun `merged cells nested tables and content around tabs survive parsing`() {
+        val html = """
+            <div><table><thead><tr><th rowspan="2">Клиент</th><th colspan="2">Сеть</th></tr>
+            <tr><th>IP</th><th>Порт</th></tr></thead><tbody>
+            <tr><td rowspan="2">ООО Ромашка</td><td>10.1.2.3</td><td>443</td></tr>
+            <tr><td>10.1.2.4</td><td><table><tr><td>Внутри</td><td>8080</td></tr></table></td></tr>
+            </tbody></table></div>
+            <div class="tabs-pane" id="tab1"><p>Вкладка</p></div>
+        """.trimIndent()
+        val tabs = ConfluenceHtmlParser.parseInlineTabs(html, "https://w.csl.by")
+        val blocks = ConfluenceHtmlParser.parsePageMainBlocks(html, "https://w.csl.by", false, tabs.isNotEmpty())
+        val table = blocks.filterIsInstance<ConfluenceBlock.Table>().single()
+        assertEquals(listOf("Клиент", "Сеть", "Сеть"), table.headers)
+        assertEquals(listOf("Клиент", "IP", "Порт"), table.rows[0])
+        assertEquals(listOf("ООО Ромашка", "10.1.2.3", "443"), table.rows[1])
+        assertEquals("ООО Ромашка", table.rows[2][0])
+        assertEquals("10.1.2.4", table.rows[2][1])
+        assertTrue(table.rows[2][2].contains("Внутри"))
+        assertTrue(table.rows[2][2].contains("8080"))
+        assertEquals(3, table.rows.size)
+        assertEquals(1, tabs.size)
+        assertTrue(tabs.single().blocks.any { it is ConfluenceBlock.Paragraph && it.text == "Вкладка" })
+    }
+
+    @Test
     fun `AppSettings defaults Confluence URL to w_csl_by and validates Jira credential sharing`() {
         val unconfigured = AppSettings()
         assertEquals("https://w.csl.by", unconfigured.confluenceUrl)
@@ -435,9 +460,26 @@ class ConfluenceWikiAndNineFeaturesTest {
             assertEquals(1, foundByTableIp.size)
             assertEquals("101", foundByTableIp.first().id)
 
+            // All words can be in different blocks; lookup spans all saved spaces unless filtered.
+            assertEquals("101", reloaded.searchOffline("СЕРВЕР 192.168.55.10").single().id)
+            assertTrue(reloaded.searchOffline("сервер 192.168.55.11").isEmpty())
+            assertTrue(reloaded.searchOffline("сервер", "OTHER").isEmpty())
+            assertTrue(reloaded.searchOffline("192.168.55.10").single().excerpt.contains("Сервер 1С | 192.168.55.10"))
+            assertTrue(reloaded.searchOffline("10.77.0.1").single().excerpt.contains("Маршрутизатор"))
+
             val foundByInlineTab = reloaded.searchOffline("10.77.0.1", "CSL")
             assertEquals(1, foundByInlineTab.size)
             assertNotNull(reloaded.getCachedMediaBytes("https://w.csl.by/download/net.png"))
+
+            // A newly parsed merged table must survive gzip JSON persistence, not just the parser.
+            val parsed = ConfluenceHtmlParser.parseHtmlToBlocks(
+                "<table><tr><th>Клиент</th><th colspan='2'>Сеть</th></tr><tr><td rowspan='2'>Ромашка</td><td>10.0.0.1</td><td>443</td></tr><tr><td>10.0.0.2</td><td>80</td></tr></table>",
+                "https://w.csl.by"
+            ).filterIsInstance<ConfluenceBlock.Table>().single()
+            reloaded.persistSnapshot(snapshot.copy(pagesById = mapOf("101" to subPageDetail.copy(blocks = listOf(parsed)))))
+            val reopened = ConfluenceOfflineStore(tempDir)
+            assertEquals(parsed, reopened.getPageDetail("101")!!.blocks.single())
+            assertEquals("101", reopened.searchOffline("ромашка 10.0.0.2").single().id)
 
             // Wipe when account is disabled
             reloaded.clearOfflineDatabase()

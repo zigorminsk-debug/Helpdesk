@@ -152,49 +152,54 @@ class ConfluenceOfflineStore(private val storageDir: File) {
             ?: emptyList()
     }
 
+    /** Search downloaded titles, body, table rows and tab text, never attachment contents. */
     fun searchOffline(rawQuery: String, spaceKeyFilter: String? = null): List<ConfluencePageSummary> {
         val snap = getSnapshot() ?: return emptyList()
-        val q = rawQuery.trim()
-        if (q.isEmpty()) return emptyList()
-        val qLower = q.lowercase(Locale("ru", "RU"))
-        val effectiveSpace = spaceKeyFilter?.takeIf {
-            it.isNotBlank() && it != ConfluenceWikiClient.RECENT_PSEUDO_SPACE_KEY
-        }
-
+        val words = rawQuery.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            .map { it.lowercase(Locale.ROOT).replace('ё', 'е') }
+        if (words.isEmpty()) return emptyList()
+        val effectiveSpace = spaceKeyFilter?.takeIf { it.isNotBlank() && it != ConfluenceWikiClient.RECENT_PSEUDO_SPACE_KEY }
+        fun norm(value: String) = value.lowercase(Locale.ROOT).replace('ё', 'е')
         val matches = mutableListOf<ConfluencePageSummary>()
         for (detail in snap.pagesById.values) {
-            if (effectiveSpace != null && !detail.spaceKey.equals(effectiveSpace, ignoreCase = true)) {
-                continue
-            }
-            val titleMatch = detail.title.lowercase(Locale("ru", "RU")).contains(qLower)
-            val bodyCorpus = extractSearchableText(detail)
-            val bodyIdx = bodyCorpus.lowercase(Locale("ru", "RU")).indexOf(qLower)
-            if (titleMatch || bodyIdx >= 0) {
-                val snippet = when {
-                    bodyIdx >= 0 -> {
-                        val from = (bodyIdx - 40).coerceAtLeast(0)
-                        val to = (bodyIdx + q.length + 70).coerceAtMost(bodyCorpus.length)
-                        val rawSnippet = bodyCorpus.substring(from, to).replace('\n', ' ').trim()
-                        (if (from > 0) "…" else "") + rawSnippet + (if (to < bodyCorpus.length) "…" else "")
+            if (effectiveSpace != null && !detail.spaceKey.equals(effectiveSpace, ignoreCase = true)) continue
+            val segments = mutableListOf<String>()
+            fun collect(blocks: List<ConfluenceBlock>, prefix: String) {
+                for (block in blocks) when (block) {
+                    is ConfluenceBlock.Heading -> segments.add(prefix + block.text)
+                    is ConfluenceBlock.Paragraph -> segments.add(prefix + block.text)
+                    is ConfluenceBlock.ListItems -> block.items.forEach { segments.add(prefix + it) }
+                    is ConfluenceBlock.Code -> segments.add(prefix + block.title + " " + block.code)
+                    is ConfluenceBlock.Callout -> segments.add(prefix + block.title + " " + block.body)
+                    is ConfluenceBlock.Table -> {
+                        if (block.headers.isNotEmpty()) segments.add(prefix + block.headers.joinToString(" | "))
+                        block.rows.forEach { row -> segments.add(prefix + row.joinToString(" | ")) }
                     }
-                    detail.breadcrumbs.isNotEmpty() ->
-                        detail.breadcrumbs.joinToString(" › ") { it.title }
-                    else -> ""
+                    is ConfluenceBlock.Image -> segments.add(prefix + block.alt + " " + block.caption.orEmpty())
                 }
-                matches.add(
-                    ConfluencePageSummary(
-                        id = detail.id,
-                        title = detail.title,
-                        spaceKey = detail.spaceKey,
-                        spaceName = detail.spaceName,
-                        excerpt = snippet,
-                        updatedLabel = detail.updatedLabel,
-                        updatedBy = detail.updatedBy,
-                        webPath = detail.webUrl,
-                        hasChildrenHint = detail.childPages.isNotEmpty()
-                    )
-                )
             }
+            collect(detail.blocks, "")
+            detail.inlineTabs.forEach { tab ->
+                segments.add("Вкладка: " + tab.title)
+                collect(tab.blocks, "Вкладка ${tab.title}: ")
+            }
+            val normalized = segments.map(::norm)
+            val title = norm(detail.title + " " + detail.spaceName + " " + detail.spaceKey)
+            if (!words.all { word -> title.contains(word) || normalized.any { it.contains(word) } }) continue
+            val bestIndex = normalized.indices.maxByOrNull { i -> words.count { normalized[i].contains(it) } }
+            val snippet = if (bestIndex != null && words.any { normalized[bestIndex].contains(it) }) {
+                val text = segments[bestIndex].replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+                val searchable = norm(text)
+                val hit = (words.map { searchable.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: 0).coerceAtMost(text.length)
+                val from = (hit - 55).coerceAtLeast(0)
+                val to = (hit + 120).coerceAtMost(text.length)
+                (if (from > 0) "…" else "") + text.substring(from, to) + (if (to < text.length) "…" else "")
+            } else detail.breadcrumbs.joinToString(" › ") { it.title }
+            matches.add(ConfluencePageSummary(
+                id = detail.id, title = detail.title, spaceKey = detail.spaceKey, spaceName = detail.spaceName,
+                excerpt = snippet, updatedLabel = detail.updatedLabel, updatedBy = detail.updatedBy,
+                webPath = detail.webUrl, hasChildrenHint = detail.childPages.isNotEmpty()
+            ))
         }
         return ConfluenceWikiClient.sortPagesAlphabetically(matches)
     }
@@ -591,33 +596,6 @@ class ConfluenceOfflineStore(private val storageDir: File) {
         runCatching { saveSnapshotToDisk(next) }
     }
 
-    private fun extractSearchableText(detail: ConfluencePageDetail): String {
-        val sb = StringBuilder()
-        fun appendBlocks(list: List<ConfluenceBlock>) {
-            for (b in list) {
-                when (b) {
-                    is ConfluenceBlock.Heading -> sb.append(b.text).append('\n')
-                    is ConfluenceBlock.Paragraph -> sb.append(b.text).append('\n')
-                    is ConfluenceBlock.ListItems -> b.items.forEach { sb.append(it).append('\n') }
-                    is ConfluenceBlock.Code -> sb.append(b.code).append('\n')
-                    is ConfluenceBlock.Callout -> sb.append(b.body).append('\n')
-                    is ConfluenceBlock.Table -> {
-                        if (b.headers.isNotEmpty()) sb.append(b.headers.joinToString(" | ")).append('\n')
-                        b.rows.forEach { r -> sb.append(r.joinToString(" | ")).append('\n') }
-                    }
-                    is ConfluenceBlock.Image -> {
-                        if (b.alt.isNotBlank()) sb.append(b.alt).append('\n')
-                    }
-                }
-            }
-        }
-        appendBlocks(detail.blocks)
-        for (tab in detail.inlineTabs) {
-            sb.append(tab.title).append('\n')
-            appendBlocks(tab.blocks)
-        }
-        return sb.toString()
-    }
 
     private fun ConfluencePageDetail.toSummary(): ConfluencePageSummary = ConfluencePageSummary(
         id = id,

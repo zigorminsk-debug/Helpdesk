@@ -3241,7 +3241,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncWikiOfflineDatabase(force = true)
     }
 
+    private val wikiSearchGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    fun invalidateWikiSearch(query: String) {
+        wikiSearchGeneration.incrementAndGet()
+        _wikiUiState.update { it.copy(searchQuery = query, searchResults = null, isLoadingList = false) }
+    }
+
     fun selectWikiSpace(spaceKey: String?) {
+        wikiSearchGeneration.incrementAndGet()
         val snap = wikiOfflineStore.getSnapshot()
         if (snap != null && snap.pagesById.isNotEmpty()) {
             val roots = wikiOfflineStore.getRootPagesForSpace(spaceKey)
@@ -3271,7 +3279,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchWikiPages(query: String) {
-        _wikiUiState.update { it.copy(searchQuery = query) }
+        val generation = wikiSearchGeneration.incrementAndGet()
+        _wikiUiState.update { it.copy(searchQuery = query, isLoadingList = false) }
         val clean = query.trim()
         if (clean.isEmpty()) {
             _wikiUiState.update { it.copy(searchResults = null) }
@@ -3279,24 +3288,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (wikiOfflineStore.hasOfflineSnapshot()) {
             viewModelScope.launch {
-                val results = withContext(Dispatchers.Default) {
-                    wikiOfflineStore.searchOffline(clean, _wikiUiState.value.selectedSpaceKey)
+                val results = withContext(Dispatchers.Default) { wikiOfflineStore.searchOffline(clean) }
+                if (generation == wikiSearchGeneration.get()) {
+                    _wikiUiState.update { it.copy(isLoadingList = false, searchResults = results, errorMessage = null) }
                 }
-                _wikiUiState.update { it.copy(isLoadingList = false, searchResults = results, errorMessage = null) }
             }
             return
         }
         val settings = appSettings.value
         if (!settings.isConfluenceReady) return
+        val space = _wikiUiState.value.selectedSpaceKey
         viewModelScope.launch {
             _wikiUiState.update { it.copy(isLoadingList = true, errorMessage = null) }
-            wikiClient.searchPages(clean, _wikiUiState.value.selectedSpaceKey, settings)
-                .onSuccess { list ->
-                    _wikiUiState.update { it.copy(isLoadingList = false, searchResults = list, errorMessage = null) }
-                }
-                .onFailure { err ->
-                    _wikiUiState.update { it.copy(isLoadingList = false, errorMessage = err.message) }
-                }
+            val result = wikiClient.searchPages(clean, space, settings)
+            if (generation != wikiSearchGeneration.get()) return@launch
+            result.onSuccess { list ->
+                _wikiUiState.update { it.copy(isLoadingList = false, searchResults = list, errorMessage = null) }
+            }.onFailure { err ->
+                _wikiUiState.update { it.copy(isLoadingList = false, errorMessage = err.message) }
+            }
         }
     }
 

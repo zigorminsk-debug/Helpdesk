@@ -3441,7 +3441,15 @@ class DesktopController(
         syncWikiOfflineDatabase(force = true)
     }
 
+    private val wikiSearchGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    fun invalidateWikiSearch(query: String) {
+        wikiSearchGeneration.incrementAndGet()
+        _state.update { it.copy(wikiSearchQuery = query, wikiSearchResults = null, isLoadingWikiList = false) }
+    }
+
     fun selectWikiSpace(spaceKey: String?) {
+        wikiSearchGeneration.incrementAndGet()
         val snap = wikiOfflineStore.getSnapshot()
         if (snap != null && snap.pagesById.isNotEmpty()) {
             val roots = wikiOfflineStore.getRootPagesForSpace(spaceKey)
@@ -3472,7 +3480,8 @@ class DesktopController(
     }
 
     fun searchWikiPages(query: String) {
-        _state.update { it.copy(wikiSearchQuery = query) }
+        val generation = wikiSearchGeneration.incrementAndGet()
+        _state.update { it.copy(wikiSearchQuery = query, isLoadingWikiList = false) }
         val clean = query.trim()
         if (clean.isEmpty()) {
             _state.update { it.copy(wikiSearchResults = null) }
@@ -3480,10 +3489,9 @@ class DesktopController(
         }
         if (wikiOfflineStore.hasOfflineSnapshot()) {
             scope.launch(Dispatchers.Default) {
-                val found = wikiOfflineStore.searchOffline(clean, _state.value.selectedWikiSpaceKey)
-                _state.update { it.copy(isLoadingWikiList = false, wikiSearchResults = found, wikiError = null) }
-                if (found.isNotEmpty()) {
-                    openWikiPage(found.first().id, resetHistory = true)
+                val found = wikiOfflineStore.searchOffline(clean)
+                if (generation == wikiSearchGeneration.get()) {
+                    _state.update { it.copy(isLoadingWikiList = false, wikiSearchResults = found, wikiError = null) }
                 }
             }
             return
@@ -3492,19 +3500,12 @@ class DesktopController(
         if (!cur.settings.isConfluenceReady) return
         _state.update { it.copy(isLoadingWikiList = true, wikiError = null) }
         scope.launch {
-            wikiClient.searchPages(
-                rawQuery = clean,
-                spaceKeyFilter = cur.selectedWikiSpaceKey,
-                settings = cur.settings
-            ).onSuccess { found ->
+            val result = wikiClient.searchPages(clean, cur.selectedWikiSpaceKey, cur.settings)
+            if (generation != wikiSearchGeneration.get()) return@launch
+            result.onSuccess { found ->
                 _state.update { it.copy(isLoadingWikiList = false, wikiSearchResults = found, wikiError = null) }
-                if (found.isNotEmpty()) {
-                    openWikiPage(found.first().id, resetHistory = true)
-                }
             }.onFailure { err ->
-                _state.update {
-                    it.copy(isLoadingWikiList = false, wikiError = err.message ?: "Ошибка поиска в Confluence")
-                }
+                _state.update { it.copy(isLoadingWikiList = false, wikiError = err.message ?: "Ошибка поиска в Confluence") }
             }
         }
     }
