@@ -39,7 +39,7 @@ enum class TicketStage {
             val cat = statusCategoryKey.trim().lowercase()
             val normalizedStatus = statusName.trim().lowercase().replace('ё', 'е')
 
-            if (cat == "done" || CLOSED_KEYWORDS.any { normalizedStatus.contains(it) }) {
+            if (cat == "done" || (cat.isBlank() && CLOSED_KEYWORDS.any { normalizedStatus.contains(it) })) {
                 return CLOSED
             }
 

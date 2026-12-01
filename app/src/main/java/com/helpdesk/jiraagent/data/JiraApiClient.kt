@@ -822,66 +822,60 @@ class JiraApiClient {
                 assignedDisplayName = me.displayName
             }
 
-            // 2. Post optional comment if provided
+            // Closing comments are included in the transition request, not posted before selection.
+            // This avoids duplicate comments when a transition must be selected manually.
             val cleanComment = commentText?.trim().orEmpty()
-            if (cleanComment.isNotEmpty()) {
+            if (action == TicketWorkflowAction.TAKE_IN_WORK && cleanComment.isNotEmpty()) {
                 addCommentToIssue(baseUrl, preferCloud, issueKey, cleanComment, settings)
             }
 
             // 3. Fetch available Jira workflow transitions for this issue
             val transitions = fetchAvailableTransitions(baseUrl, preferCloud, issueKey, settings)
 
-            val chosenTransition: JiraTransitionOption? = if (explicitTransitionId != null) {
-                transitions.firstOrNull { it.id == explicitTransitionId }
+            val isClosing = action == TicketWorkflowAction.COMPLETE || action == TicketWorkflowAction.REJECT
+            // Names such as "Выполняется" can contain completion keywords while still being in progress.
+            val candidates = if (isClosing) transitions.filter { it.toCategoryKey.equals("done", ignoreCase = true) } else transitions
+            if (explicitTransitionId != null && candidates.none { it.id == explicitTransitionId }) {
+                throw JiraApiException("Выбранный переход больше недоступен или не ведёт в закрытый статус. Обновите заявку и выберите переход заново.")
+            }
+            val chosenTransition = if (explicitTransitionId != null) {
+                candidates.firstOrNull { it.id == explicitTransitionId }
             } else {
-                selectBestTransition(transitions, action)
+                selectBestTransition(candidates, action)
             }
 
             if (chosenTransition != null) {
-                // If rejecting via a generic "Close/Resolve" transition and user left comment blank,
-                // leave a concise audit comment so rejection is clear in Jira history.
-                if (action == TicketWorkflowAction.REJECT &&
-                    cleanComment.isEmpty() &&
-                    !containsAnyKeyword(
-                        "${chosenTransition.name} ${chosenTransition.toStatusName}",
-                        REJECT_KEYWORDS
-                    )
-                ) {
-                    runCatching {
-                        addCommentToIssue(baseUrl, preferCloud, issueKey, "Заявка отклонена.", settings)
+                val transitionComment = when {
+                    !isClosing -> null
+                    cleanComment.isNotEmpty() -> cleanComment
+                    action == TicketWorkflowAction.REJECT &&
+                        !containsAnyKeyword("${chosenTransition.name} ${chosenTransition.toStatusName}", REJECT_KEYWORDS) -> "Заявка отклонена."
+                    else -> null
+                }
+                try {
+                    executeTransition(baseUrl, preferCloud, issueKey, chosenTransition, action, settings, transitionComment)
+                } catch (e: Exception) {
+                    // A lost POST response is not safe to retry: Jira may already have committed it.
+                    if (isClosing && (e as? JiraApiException)?.isNetworkError == true) {
+                        throw JiraApiException("Результат перехода неизвестен: ответ Jira потерян. Проверьте статус и комментарий заявки $issueKey в Jira перед повтором.")
                     }
+                    throw e
                 }
 
-                executeTransition(baseUrl, preferCloud, issueKey, chosenTransition, action, settings)
-
-                val closedNowMs = System.currentTimeMillis()
-                val closedNowIso = java.time.Instant.ofEpochMilli(closedNowMs).toString()
                 val rawRefreshed = fetchTicketByKey(issueKey, settings, filterSettings).getOrNull()
-                val refreshed = if (
-                    rawRefreshed != null &&
-                    (action == TicketWorkflowAction.COMPLETE || action == TicketWorkflowAction.REJECT) &&
-                    rawRefreshed.resolvedEpochMillis <= 0L
-                ) {
-                    rawRefreshed.copy(
-                        resolvedIso = closedNowIso,
-                        resolvedEpochMillis = closedNowMs
-                    )
-                } else {
-                    rawRefreshed
+                if (isClosing && (rawRefreshed == null || !rawRefreshed.statusCategoryKey.equals("done", ignoreCase = true))) {
+                    val observed = rawRefreshed?.status?.let { " Получен статус: $it." }.orEmpty()
+                    throw JiraApiException("Результат перехода неизвестен: закрытый статус заявки $issueKey не подтверждён.$observed Обновите заявку и проверьте её в Jira перед повтором.")
                 }
+                val refreshed = rawRefreshed
                 val statusLabel = refreshed?.status ?: chosenTransition.toStatusName
                 val msg = when (action) {
                     TicketWorkflowAction.TAKE_IN_WORK ->
                         "Взята в работу · Исполнитель: ${assignedDisplayName ?: "назначен"} ($statusLabel)"
-                    TicketWorkflowAction.COMPLETE ->
-                        "Заявка завершена ($statusLabel)"
-                    TicketWorkflowAction.REJECT ->
-                        "Заявка отклонена ($statusLabel)"
+                    TicketWorkflowAction.COMPLETE -> "Заявка завершена ($statusLabel)"
+                    TicketWorkflowAction.REJECT -> "Заявка отклонена ($statusLabel)"
                 }
-                return@runCatching WorkflowActionOutcome(
-                    updatedTicket = refreshed,
-                    statusMessage = msg
-                )
+                return@runCatching WorkflowActionOutcome(updatedTicket = refreshed, statusMessage = msg)
             }
 
             // If "В работу" was clicked and ticket is ALREADY in progress (or has no further transitions needed),
@@ -897,7 +891,7 @@ class JiraApiClient {
             }
 
             // If transitions exist in Jira with custom names, let the user tap the desired Jira transition
-            if (transitions.isNotEmpty()) {
+            if (candidates.isNotEmpty()) {
                 val prefix = if (assignedDisplayName != null) {
                     "Исполнитель $assignedDisplayName назначен. Выберите переход статуса Jira:"
                 } else {
@@ -908,7 +902,7 @@ class JiraApiClient {
                     statusMessage = prefix,
                     needsManualTransitionChoice = true,
                     pendingAction = action,
-                    availableTransitions = transitions
+                    availableTransitions = candidates
                 )
             }
 
@@ -920,7 +914,8 @@ class JiraApiClient {
             }
 
             throw JiraApiException(
-                "Для заявки $issueKey в текущем статусе нет доступных переходов в Jira"
+                if (isClosing) "Для заявки $issueKey нет доступного перехода в закрытый статус Jira. Проверьте права и маршрут в Jira; комментарий не отправлен."
+                else "Для заявки $issueKey в текущем статусе нет доступных переходов в Jira"
             )
         }
     }
@@ -2080,7 +2075,8 @@ class JiraApiClient {
         issueKey: String,
         transition: JiraTransitionOption,
         action: TicketWorkflowAction,
-        settings: AppSettings
+        settings: AppSettings,
+        commentText: String? = null
     ) {
         val encodedKey = URLEncoder.encode(issueKey, "UTF-8")
         val apiVer = if (preferCloud) "3" else "2"
@@ -2089,6 +2085,24 @@ class JiraApiClient {
         val chosenResolutionId = pickResolutionId(transition, action)
         val payloadWithResolution = JsonObject().apply {
             add("transition", JsonObject().apply { addProperty("id", transition.id) })
+            if (!commentText.isNullOrBlank()) {
+                val body: com.google.gson.JsonElement = if (preferCloud) JsonObject().apply {
+                    addProperty("type", "doc")
+                    addProperty("version", 1)
+                    add("content", JsonArray().apply { add(JsonObject().apply {
+                        addProperty("type", "paragraph")
+                        add("content", JsonArray().apply { add(JsonObject().apply {
+                            addProperty("type", "text")
+                            addProperty("text", commentText)
+                        }) })
+                    }) })
+                } else com.google.gson.JsonPrimitive(commentText)
+                add("update", JsonObject().apply {
+                    add("comment", JsonArray().apply { add(JsonObject().apply {
+                        add("add", JsonObject().apply { add("body", body) })
+                    }) })
+                })
+            }
             if (chosenResolutionId != null) {
                 add(
                     "fields",
@@ -2105,20 +2119,19 @@ class JiraApiClient {
                 .post(payloadWithResolution.toString().toRequestBody(jsonMediaType))
                 .applyAuth(settings)
                 .build()
-            clientFor(settings).newCall(req).execute().use { resp ->
+            val transitionClient = clientFor(settings).newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+            transitionClient.newCall(req).execute().use { resp ->
                 val bodyStr = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) return
                 // If resolution wasn't strictly required and Jira rejected setting it on screen, retry plain transition
                 if (resp.code == 400 && chosenResolutionId != null && !transition.resolutionRequired) {
-                    val plainPayload = JsonObject().apply {
-                        add("transition", JsonObject().apply { addProperty("id", transition.id) })
-                    }
+                    val plainPayload = payloadWithResolution.deepCopy().apply { remove("fields") }
                     val retryReq = Request.Builder()
                         .url(url)
                         .post(plainPayload.toString().toRequestBody(jsonMediaType))
                         .applyAuth(settings)
                         .build()
-                    clientFor(settings).newCall(retryReq).execute().use { retryResp ->
+                    transitionClient.newCall(retryReq).execute().use { retryResp ->
                         val retryBody = retryResp.body?.string().orEmpty()
                         if (retryResp.isSuccessful) return
                         throw mapHttpError(retryResp.code, retryBody)

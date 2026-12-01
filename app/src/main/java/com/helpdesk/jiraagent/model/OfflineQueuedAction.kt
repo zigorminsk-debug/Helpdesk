@@ -22,7 +22,8 @@ data class OfflineQueuedAction(
     val chatReplyPreview: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val attemptCount: Int = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val requiresReview: Boolean = false
 ) {
     val summaryLabel: String
         get() = when (type) {

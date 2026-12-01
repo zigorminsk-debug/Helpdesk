@@ -811,42 +811,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
         val existing = tickets.value.firstOrNull { it.key.equals(ticketKey, ignoreCase = true) }
-        if (existing != null) {
+        // Keep closing actions in their last confirmed server status until Jira confirms them.
+        if (existing != null && action == TicketWorkflowAction.TAKE_IN_WORK) {
             val nowMs = System.currentTimeMillis()
             val nowIso = Instant.ofEpochMilli(nowMs).toString()
             val agentDisplay = syncStatus.value.connectedUser
                 ?: appSettings.value.usernameOrEmail.ifBlank { "Текущий агент" }
-            val optimistic = when (action) {
-                TicketWorkflowAction.TAKE_IN_WORK -> existing.copy(
-                    status = "В работе (офлайн)",
-                    statusCategoryKey = "indeterminate",
-                    assigneeName = agentDisplay,
-                    updatedIso = nowIso,
-                    updatedEpochMillis = nowMs
-                )
-                TicketWorkflowAction.COMPLETE -> existing.copy(
-                    status = "Выполнена (офлайн)",
-                    statusCategoryKey = "done",
-                    updatedIso = nowIso,
-                    updatedEpochMillis = nowMs,
-                    resolvedIso = nowIso,
-                    resolvedEpochMillis = nowMs
-                )
-                TicketWorkflowAction.REJECT -> existing.copy(
-                    status = "Отклонена (офлайн)",
-                    statusCategoryKey = "done",
-                    updatedIso = nowIso,
-                    updatedEpochMillis = nowMs,
-                    resolvedIso = nowIso,
-                    resolvedEpochMillis = nowMs
-                )
-            }
+            val optimistic = existing.copy(
+                status = "В работе (офлайн)",
+                statusCategoryKey = "indeterminate",
+                assigneeName = agentDisplay,
+                updatedIso = nowIso,
+                updatedEpochMillis = nowMs
+            )
             repository.upsertSingleTicket(optimistic)
         }
 
         Toast.makeText(
             appContext,
-            "Нет связи: действие сохранено в офлайн-очередь и отправится автоматически",
+            "Нет связи: действие в очереди; статус Jira ещё не изменён",
             Toast.LENGTH_LONG
         ).show()
 
@@ -2300,9 +2283,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var okCount = 0
             for (key in ticketKeys) {
                 if (workflowAction != null) {
-                    if (key.startsWith("DEMO-") || !settings.isConfigured) {
+                    if (key.startsWith("DEMO-")) {
                         okCount++
-                    } else {
+                    } else if (settings.isConfigured) {
                         val res = apiClient.performWorkflowAction(
                             issueKey = key,
                             action = workflowAction,
@@ -2313,7 +2296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         res.onSuccess { out ->
                             out.updatedTicket?.let { repository.upsertSingleTicket(it) }
-                            okCount++
+                            if (!out.needsManualTransitionChoice) okCount++
                         }.onFailure { err ->
                             if ((err as? JiraApiException)?.isNetworkError == true) {
                                 repository.enqueueOfflineAction(
@@ -2324,7 +2307,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         commentText = cleanComment
                                     )
                                 )
-                                okCount++
                             }
                         }
                     }
@@ -2345,7 +2327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isBatchBusy.value = false
             Toast.makeText(
                 appContext,
-                "Массовое действие выполнено для $okCount из ${ticketKeys.size} заявок",
+                "Подтверждено Jira: $okCount из ${ticketKeys.size}. Остальные проверьте; офлайн-действия находятся в очереди.",
                 Toast.LENGTH_SHORT
             ).show()
             onFinished()

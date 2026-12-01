@@ -1119,11 +1119,13 @@ private fun OfflineActionsQueueCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = item.summaryLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = item.summaryLabel, style = MaterialTheme.typography.bodySmall)
+                        item.lastError?.let { error ->
+                            Text(text = (if (item.requiresReview) "Нужна проверка: " else "Ожидает сети: ") + error,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                     IconButton(
                         onClick = { onCancel(item.id) },
                         modifier = Modifier.size(26.dp)

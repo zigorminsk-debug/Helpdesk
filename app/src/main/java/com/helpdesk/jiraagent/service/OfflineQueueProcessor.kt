@@ -32,6 +32,8 @@ object OfflineQueueProcessor {
 
         var completedCount = 0
         for (item in snapshot) {
+            // A possibly committed transition or manual choice must never be replayed automatically.
+            if (item.requiresReview) continue
             val result = executeQueuedItem(repo, apiClient, item)
             if (result.isSuccess) {
                 repo.removeOfflineAction(item.id)
@@ -39,8 +41,8 @@ object OfflineQueueProcessor {
             } else {
                 val err = result.exceptionOrNull()
                 val msg = err?.message ?: "Ошибка синхронизации"
-                repo.updateOfflineActionError(item.id, msg)
                 val isNetErr = (err as? JiraApiException)?.isNetworkError == true
+                repo.updateOfflineActionError(item.id, msg, requiresReview = !isNetErr && item.type == QueuedActionType.WORKFLOW_ACTION)
                 if (isNetErr) {
                     // Still offline — pause remaining items until connectivity returns
                     break
@@ -71,8 +73,11 @@ object OfflineQueueProcessor {
                     explicitTransitionId = item.explicitTransitionId,
                     settings = settings,
                     filterSettings = filter
-                ).map { outcome ->
+                ).mapCatching { outcome ->
                     outcome.updatedTicket?.let { repo.upsertSingleTicket(it) }
+                    if (outcome.needsManualTransitionChoice) {
+                        throw JiraApiException("Нужен выбор перехода: откройте заявку, выберите переход вручную и удалите этот пункт из очереди.")
+                    }
                 }
             }
 

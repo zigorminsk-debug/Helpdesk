@@ -995,10 +995,10 @@ class SettingsRepository private constructor(context: Context) {
     }
 
     @Synchronized
-    fun updateOfflineActionError(actionId: String, errorMsg: String) {
+    fun updateOfflineActionError(actionId: String, errorMsg: String, requiresReview: Boolean = false) {
         val updated = _offlineQueuedActions.value.map { item ->
             if (item.id == actionId) {
-                item.copy(attemptCount = item.attemptCount + 1, lastError = errorMsg)
+                item.copy(attemptCount = item.attemptCount + 1, lastError = errorMsg, requiresReview = requiresReview)
             } else {
                 item
             }

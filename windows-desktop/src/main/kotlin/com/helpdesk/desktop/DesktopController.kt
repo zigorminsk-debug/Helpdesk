@@ -1816,7 +1816,7 @@ class DesktopController(
         explicitTransitionId: String? = null
     ) {
         val cur = _state.value
-        _state.update { it.copy(isPerformingAction = true, errorBanner = null) }
+        _state.update { it.copy(isPerformingAction = true, errorBanner = null, pendingTransitionPrompt = null) }
         scope.launch {
             apiClient.performWorkflowAction(
                 issueKey = ticketKey,
@@ -1881,7 +1881,7 @@ class DesktopController(
         explicitTransitionId: String? = null
     ) {
         val cur = _state.value
-        _state.update { it.copy(isPerformingAction = true, errorBanner = null) }
+        _state.update { it.copy(isPerformingAction = true, errorBanner = null, pendingTransitionPrompt = null) }
         scope.launch {
             apiClient.postponeAndCloseTicket(
                 issueKey = ticket.key,
@@ -2930,20 +2930,22 @@ class DesktopController(
         worklogMinutes: Int?
     ) {
         val cur = _state.value
+        if (cur.isPerformingAction) return
+        _state.update { it.copy(isPerformingAction = true, errorBanner = null) }
         scope.launch {
             if (worklogMinutes != null && worklogMinutes > 0 && cur.settings.isConfigured) {
-                apiClient.addIssueWorklog(
+                val result = apiClient.addIssueWorklog(
                     issueKey = ticketKey,
                     timeSpentSeconds = worklogMinutes * 60,
                     commentText = commentText?.takeIf { it.isNotBlank() } ?: "Работы по заявке Helpdesk",
                     settings = cur.settings
                 )
+                if (result.isFailure) {
+                    _state.update { it.copy(isPerformingAction = false, errorBanner = "Учёт времени не подтверждён: ${result.exceptionOrNull()?.message}. Заявка не закрывалась; проверьте worklog в Jira перед повтором.") }
+                    return@launch
+                }
             }
-            performTicketAction(
-                ticketKey = ticketKey,
-                action = TicketWorkflowAction.COMPLETE,
-                commentText = commentText?.ifBlank { null }
-            )
+            performTicketAction(ticketKey, TicketWorkflowAction.COMPLETE, commentText?.ifBlank { null })
         }
     }
 
