@@ -1,0 +1,307 @@
+name: Build & Sign Android APK + Windows setup.exe
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Version candidates must not be used concurrently across branches or manual runs.
+# Up to 100 waiting runs are queued instead of canceling the preceding pending run.
+concurrency:
+  group: help-csl-release-version
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  prepare-version:
+    name: Подготовка предварительного номера
+    runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      apk_name: ${{ steps.version.outputs.apk_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Проверка правил нумерации и описаний
+        run: python3 -m unittest discover -s scripts/tests -v
+      - name: Определение следующей версии по опубликованным релизам
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/next_release_version.py >> "$GITHUB_OUTPUT"
+      - name: Подготовка истории версий для обеих платформ
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/create_release_history.py "v${{ steps.version.outputs.version_name }}"
+      - name: Передача единой истории версий в сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: help-csl-release-history
+          path: app/src/main/java/com/helpdesk/jiraagent/domain/ProgramReleaseHistory.kt
+          if-no-files-found: error
+          retention-days: 1
+
+  build-apk:
+    name: Сборка и подпись Android APK
+    needs: prepare-version
+    runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ needs.prepare-version.outputs.version_code }}
+      version_name: ${{ needs.prepare-version.outputs.version_name }}
+      apk_name: ${{ needs.prepare-version.outputs.apk_name }}
+      apk_sha256: ${{ steps.verify_apk.outputs.apk_sha256 }}
+
+    steps:
+      - name: Checkout репозитория
+        uses: actions/checkout@v4
+
+      - name: История версий для встроенного гайда
+        uses: actions/download-artifact@v4
+        with:
+          name: help-csl-release-history
+          path: app/src/main/java/com/helpdesk/jiraagent/domain
+
+      - name: Установка JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Настройка и кэширование Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Проверка постоянного ключа подписи из репозитория
+        run: |
+          test -f keystore/helpdesk-release.p12
+          keytool -list -v \
+            -keystore keystore/helpdesk-release.p12 \
+            -storetype PKCS12 \
+            -storepass "HelpdeskSign2026!" | grep -E "Alias name:|Owner:|Valid from:|SHA256:"
+
+      - name: Запуск модульных тестов и сборка подписанного Release APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew testReleaseUnitTest assembleRelease \
+            -PversionCode="${{ needs.prepare-version.outputs.version_code }}" \
+            -PversionName="${{ needs.prepare-version.outputs.version_name }}" \
+            --no-daemon 2>&1 | tee gradle-build.log || {
+              grep -E "^e: |FAILED|Exception:|What went wrong:" -A 4 gradle-build.log | head -n 40 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+              exit 1
+            }
+
+      - name: Подготовка APK и проверка подписи apksigner
+        id: verify_apk
+        run: |
+          mkdir -p dist
+          RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -n "$RAW_APK"
+          cp "$RAW_APK" "dist/${{ needs.prepare-version.outputs.apk_name }}"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs "dist/${{ needs.prepare-version.outputs.apk_name }}"
+
+          APK_SHA256=$(sha256sum "dist/${{ needs.prepare-version.outputs.apk_name }}" | awk '{print $1}')
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Загрузка APK в артефакты GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: help-csl-android-candidate
+          path: dist/${{ needs.prepare-version.outputs.apk_name }}
+          if-no-files-found: error
+          retention-days: 1
+
+  build-windows:
+    name: Сборка Windows Desktop setup.exe
+    needs: prepare-version
+    runs-on: windows-latest
+    outputs:
+      exe_sha256: ${{ steps.package_setup.outputs.exe_sha256 }}
+      versioned_exe_name: ${{ steps.package_setup.outputs.versioned_exe_name }}
+
+    steps:
+      - name: Checkout репозитория
+        uses: actions/checkout@v4
+
+      - name: История версий для встроенного гайда
+        uses: actions/download-artifact@v4
+        with:
+          name: help-csl-release-history
+          path: app/src/main/java/com/helpdesk/jiraagent/domain
+
+      - name: Установка JDK 17 (с поддержкой jpackage)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Настройка и кэширование Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Сборка автономного образа Windows (Compose Desktop + встроенная JRE)
+        shell: pwsh
+        run: |
+          $versionCode = "${{ needs.prepare-version.outputs.version_code }}"
+          $versionName = "${{ needs.prepare-version.outputs.version_name }}"
+          Write-Host "Сборка Help-CSL Windows v$versionName (versionCode=$versionCode)"
+          .\gradlew.bat -p windows-desktop test createDistributable `
+            "-PversionCode=$versionCode" `
+            "-PversionName=$versionName" `
+            --no-daemon 2>&1 | Tee-Object -FilePath windows-build.log
+          if ($LASTEXITCODE -ne 0) {
+            $matches = Select-String -Path windows-build.log -Pattern "^e: |External tool execution failed:|Command:|Exit code:" -Context 0,8 | Select-Object -First 6
+            foreach ($m in $matches) {
+              Write-Host "::error::$($m.Line)"
+              foreach ($post in $m.Context.PostContext) {
+                if ($post.Trim().Length -gt 0) { Write-Host "::error::  $post" }
+              }
+            }
+            exit 1
+          }
+          if (-not (Test-Path "windows-desktop\build\compose\binaries\main\app\Help-CSL\Help-CSL.exe")) {
+            throw "Help-CSL.exe не найден после createDistributable"
+          }
+
+      - name: Упаковка инсталлятора setup.exe через Inno Setup 6
+        id: package_setup
+        shell: pwsh
+        run: |
+          $versionName = "${{ needs.prepare-version.outputs.version_name }}"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe (Inno Setup 6) не найден"
+          }
+
+          $rusLang = "C:\Program Files (x86)\Inno Setup 6\Languages\Russian.isl"
+          $isccArgs = @("/DAppVersion=$versionName")
+          if (Test-Path $rusLang) {
+            $isccArgs += "/DUseRussianLang=1"
+          }
+          $isccArgs += "windows-desktop\installer\help-csl.iss"
+
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ошибка компиляции Inno Setup setup.exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist-win" | Out-Null
+          $builtSetup = "windows-desktop\installer\output\setup.exe"
+          if (-not (Test-Path $builtSetup)) {
+            throw "Файл setup.exe не создан"
+          }
+          $versionedName = "Help-CSL-Setup-v$versionName.exe"
+          Copy-Item $builtSetup "dist-win\setup.exe" -Force
+          Copy-Item $builtSetup "dist-win\$versionedName" -Force
+
+          $hash = (Get-FileHash "dist-win\setup.exe" -Algorithm SHA256).Hash.ToLower()
+          "exe_sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "versioned_exe_name=$versionedName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Собран setup.exe ($((Get-Item 'dist-win\setup.exe').Length) байт), хеш: $hash"
+
+      - name: Загрузка setup.exe в артефакты GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: help-csl-windows-candidate
+          path: |
+            dist-win/setup.exe
+            dist-win/${{ steps.package_setup.outputs.versioned_exe_name }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    name: Публикация релиза (Android APK + Windows setup.exe)
+    needs: [prepare-version, build-apk, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Получение истории и тегов для описания изменений
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Проверка формирования описания релиза
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Скачивание собранного Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: help-csl-android-candidate
+          path: release-assets
+
+      - name: Скачивание собранного Windows setup.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: help-csl-windows-candidate
+          path: release-assets
+
+      - name: Публикация единого GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION_NAME="${{ needs.build-apk.outputs.version_name }}"
+          VERSION_CODE="${{ needs.build-apk.outputs.version_code }}"
+          APK_NAME="${{ needs.build-apk.outputs.apk_name }}"
+          APK_SHA="${{ needs.build-apk.outputs.apk_sha256 }}"
+          EXE_NAME="${{ needs.build-windows.outputs.versioned_exe_name }}"
+          EXE_SHA="${{ needs.build-windows.outputs.exe_sha256 }}"
+          TAG="v${VERSION_NAME}"
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+
+          APK_FILE=$(find release-assets -type f -name "${APK_NAME}" | head -n 1)
+          SETUP_FILE=$(find release-assets -type f -name "setup.exe" | head -n 1)
+          VERSIONED_EXE_FILE=$(find release-assets -type f -name "${EXE_NAME}" | head -n 1)
+          ls -la release-assets
+          test -n "$APK_FILE"
+          test -n "$SETUP_FILE"
+          test -n "$VERSIONED_EXE_FILE"
+
+          # Recheck after both builds; another publisher or a failed-only rerun may have consumed it.
+          python3 scripts/next_release_version.py --verify "$TAG"
+          python3 scripts/release_changes.py "$TAG" > release-notes.md
+          cat <<EOF >> release-notes.md
+
+          ### 📥 Установочные файлы
+          - 💻 [Windows setup.exe](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/setup.exe) ([версия с номером](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${EXE_NAME}))
+          - 📱 [Android ${APK_NAME}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME})
+
+          ### Сведения о сборке
+          - Версия: ${TAG}, versionCode=${VERSION_CODE}, коммит: ${SHORT_SHA}.
+          - Android APK подписан постоянным ключом; обновление устанавливается поверх предыдущей версии.
+          - SHA-256 APK: \`${APK_SHA}\`
+          - SHA-256 setup.exe: \`${EXE_SHA}\`
+          - [Руководство пользователя](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/GUIDE.md)
+          EOF
+
+          {
+            echo "## Help-CSL ${TAG} — Android APK + Windows setup.exe"
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          gh release create "$TAG" \
+            "$APK_FILE" \
+            "$SETUP_FILE" \
+            "$VERSIONED_EXE_FILE" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Help-CSL ${TAG} (Android APK + Windows setup.exe)" \
+            --notes-file release-notes.md \
+            --draft
+
+          # A draft is not a published/numbered release. Publish only after all assets are uploaded.
+          python3 scripts/verify_release_assets.py "$TAG" "$APK_NAME" "setup.exe" "$EXE_NAME"
+          gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --draft=false
