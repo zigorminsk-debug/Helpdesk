@@ -72,15 +72,27 @@ data class JiraTransitionOption(
     val toCategoryKey: String,
     val hasResolutionField: Boolean = false,
     val resolutionRequired: Boolean = false,
-    val allowedResolutions: List<Pair<String, String>> = emptyList()
+    val allowedResolutions: List<Pair<String, String>> = emptyList(),
+    val toStatusId: String = "",
+    val requiredFieldNames: List<String> = emptyList()
 )
+
+/** Read-only workflow metadata for troubleshooting; never includes field values or comments. */
+fun JiraTransitionOption.diagnosticLabel(): String = buildString {
+    append(name).append(" → ").append(toStatusName)
+    append("\nID перехода: ").append(id)
+    if (toStatusId.isNotBlank()) append(" · ID статуса: ").append(toStatusId)
+    append(" · Категория: ").append(toCategoryKey.ifBlank { "не указана" })
+    if (requiredFieldNames.isNotEmpty()) append("\nОбязательные поля: ").append(requiredFieldNames.joinToString(", "))
+}
 
 data class WorkflowActionOutcome(
     val updatedTicket: HelpdeskTicket?,
     val statusMessage: String,
     val needsManualTransitionChoice: Boolean = false,
     val pendingAction: TicketWorkflowAction? = null,
-    val availableTransitions: List<JiraTransitionOption> = emptyList()
+    val availableTransitions: List<JiraTransitionOption> = emptyList(),
+    val diagnosticOnly: Boolean = false
 )
 
 data class PostponeTicketOutcome(
@@ -88,7 +100,8 @@ data class PostponeTicketOutcome(
     val postponedTicket: PostponedTicket?,
     val statusMessage: String,
     val needsManualTransitionChoice: Boolean = false,
-    val availableTransitions: List<JiraTransitionOption> = emptyList()
+    val availableTransitions: List<JiraTransitionOption> = emptyList(),
+    val diagnosticOnly: Boolean = false
 )
 
 data class SystemRoomsCleanupReport(
@@ -890,6 +903,27 @@ class JiraApiClient {
                 )
             }
 
+            if (isClosing && candidates.isEmpty() && explicitTransitionId == null) {
+                val status = refreshedAfterAssign?.let {
+                    "Текущий статус: ${it.status} (категория: ${it.statusCategoryKey.ifBlank { "не указана" }}). "
+                } ?: "Текущий статус не удалось загрузить. "
+                val reason = when {
+                    transitions.isEmpty() -> "Jira не вернула доступных переходов для этой учётной записи."
+                    transitions.any { it.toCategoryKey.isBlank() } -> "В некоторых переходах Jira не указала категорию конечного статуса."
+                    else -> "Jira не вернула переход в категорию done (закрыто)."
+                }
+                return@runCatching WorkflowActionOutcome(
+                    updatedTicket = refreshedAfterAssign,
+                    statusMessage = if (refreshedAfterAssign?.statusCategoryKey.equals("done", ignoreCase = true))
+                        "$status Jira сообщает, что заявка уже в закрытой категории. Комментарий при этой попытке не отправлен. Ниже — доступные переходы Jira."
+                    else "$status$reason Закрытие не выполнено, комментарий не отправлен. Сверьте доступные действия в Jira; ниже — ответ Jira для диагностики.",
+                    needsManualTransitionChoice = true,
+                    pendingAction = action,
+                    availableTransitions = transitions,
+                    diagnosticOnly = true
+                )
+            }
+
             // If transitions exist in Jira with custom names, let the user tap the desired Jira transition
             if (candidates.isNotEmpty()) {
                 val prefix = if (assignedDisplayName != null) {
@@ -969,9 +1003,10 @@ class JiraApiClient {
                 return@runCatching PostponeTicketOutcome(
                     closedTicket = closeOutcome.updatedTicket,
                     postponedTicket = null,
-                    statusMessage = "Выберите переход закрытия заявки перед откладыванием до $scheduledDisplay:",
+                    statusMessage = if (closeOutcome.diagnosticOnly) closeOutcome.statusMessage + " Отложенное пересоздание не создано." else "Выберите переход закрытия заявки перед откладыванием до $scheduledDisplay:",
                     needsManualTransitionChoice = true,
-                    availableTransitions = closeOutcome.availableTransitions
+                    availableTransitions = closeOutcome.availableTransitions,
+                    diagnosticOnly = closeOutcome.diagnosticOnly
                 )
             }
 
@@ -2011,7 +2046,13 @@ class JiraApiClient {
                     toCategoryKey = toCategoryKey,
                     hasResolutionField = hasRes,
                     resolutionRequired = resRequired,
-                    allowedResolutions = allowedRes
+                    allowedResolutions = allowedRes,
+                    toStatusId = toObj?.takeString("id").orEmpty(),
+                    requiredFieldNames = fieldsObj?.entrySet()?.mapNotNull { (key, value) ->
+                        val field = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                        val required = field.get("required")?.let { it.isJsonPrimitive && it.asBoolean } == true
+                        if (required) field.takeString("name")?.takeIf { it.isNotBlank() } ?: key else null
+                    }.orEmpty()
                 )
             )
         }

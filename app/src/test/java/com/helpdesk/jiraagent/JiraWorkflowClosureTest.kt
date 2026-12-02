@@ -105,11 +105,43 @@ class JiraWorkflowClosureTest {
     @Test fun intermediateOnlyOrExplicitIntermediateNeverExecutesOrPostsComment() = runBlocking {
         Fixture(intermediate).use { s ->
             val client = JiraApiClient()
-            assertTrue(client.performWorkflowAction("CSL-1", TicketWorkflowAction.COMPLETE, "test", settings = s.settings(), filterSettings = FilterSettings()).isFailure)
+            val diagnostic = client.performWorkflowAction("CSL-1", TicketWorkflowAction.COMPLETE, "test", settings = s.settings(), filterSettings = FilterSettings()).getOrThrow()
+            assertTrue(diagnostic.needsManualTransitionChoice)
+            assertTrue(diagnostic.diagnosticOnly)
+            assertEquals(listOf("1"), diagnostic.availableTransitions.map { it.id })
             assertTrue(client.performWorkflowAction("CSL-1", TicketWorkflowAction.COMPLETE, "test", "1", s.settings(), FilterSettings()).isFailure)
             assertTrue(s.requests.none { it.first.startsWith("POST") })
         }
         assertEquals(TicketStage.IN_PROGRESS, TicketStage.fromJiraStatus("Ожидание закрытия", "indeterminate"))
+    }
+
+    @Test fun diagnosticsShowMissingCategoryAndRequiredFieldsWithoutExecuting() = runBlocking {
+        val unknown = """{"id":"42","name":"Закрыть","to":{"id":"99","name":"Завершено"},"fields":{"resolution":{"required":true,"name":"Решение"}}} """
+        Fixture(unknown, afterCategory = "indeterminate").use { s ->
+            val result = JiraApiClient().performWorkflowAction("CSL-1", TicketWorkflowAction.COMPLETE, "секретный текст", settings = s.settings(), filterSettings = FilterSettings()).getOrThrow()
+            assertTrue(result.diagnosticOnly)
+            assertTrue(result.statusMessage.contains("не указала категорию"))
+            val tr = result.availableTransitions.single()
+            assertEquals("99", tr.toStatusId)
+            assertEquals(listOf("Решение"), tr.requiredFieldNames)
+            assertTrue(s.requests.none { it.first.startsWith("POST") })
+        }
+        Fixture("", afterCategory = "indeterminate").use { s ->
+            val result = JiraApiClient().performWorkflowAction("CSL-1", TicketWorkflowAction.COMPLETE, settings = s.settings(), filterSettings = FilterSettings()).getOrThrow()
+            assertTrue(result.diagnosticOnly)
+            assertTrue(result.availableTransitions.isEmpty())
+            assertTrue(s.requests.none { it.first.startsWith("POST") })
+        }
+    }
+
+    @Test fun postponeIsNotScheduledWhenOnlyIntermediateTransitionsAreAvailable() = runBlocking {
+        Fixture(intermediate, afterCategory = "indeterminate").use { s ->
+            val result = JiraApiClient().postponeAndCloseTicket("CSL-1", null, 1800000000000L, "завтра", settings = s.settings(), filterSettings = FilterSettings()).getOrThrow()
+            assertTrue(result.diagnosticOnly)
+            assertTrue(result.needsManualTransitionChoice)
+            assertNull(result.postponedTicket)
+            assertTrue(s.requests.none { it.first.startsWith("POST") })
+        }
     }
 
     @Test fun manualChoiceDoesNotSendCommentUntilChosen() = runBlocking {

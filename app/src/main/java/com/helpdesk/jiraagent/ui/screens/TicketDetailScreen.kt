@@ -105,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.helpdesk.jiraagent.data.JiraAssignableUser
 import com.helpdesk.jiraagent.data.TicketWorkflowAction
+import com.helpdesk.jiraagent.data.diagnosticLabel
 import com.helpdesk.jiraagent.domain.BelarusWorkCalendar
 import com.helpdesk.jiraagent.domain.PostponeDateTimeParser
 import com.helpdesk.jiraagent.domain.TicketReminder
@@ -451,22 +452,30 @@ fun TicketDetailScreen(
     }
 
     // Manual transition selector when Jira project uses custom transition names
-    if (actionState.manualTransitionPrompt && actionState.availableTransitions.isNotEmpty()) {
+    if (actionState.manualTransitionPrompt) {
         AlertDialog(
             onDismissRequest = onDismissActionMessage,
             title = {
                 Text(
-                    text = "Выберите переход статуса Jira",
+                    text = if (actionState.transitionDiagnosticOnly) "Переход завершения: данные Jira" else "Выберите переход статуса Jira",
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = actionState.statusMessage
                             ?: "Выберите подходящий переход для заявки $ticketKey:",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (actionState.transitionDiagnosticOnly) {
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (actionState.availableTransitions.isEmpty()) Text("Доступных переходов нет.")
+                                actionState.availableTransitions.forEach { tr -> Text(tr.diagnosticLabel(), style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    } else {
                     actionState.availableTransitions.forEach { tr ->
                         OutlinedButton(
                             onClick = {
@@ -483,6 +492,7 @@ fun TicketDetailScreen(
                         ) {
                             Text(text = "${tr.name} → ${tr.toStatusName}")
                         }
+                    }
                     }
                 }
             },

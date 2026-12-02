@@ -103,7 +103,9 @@ data class PendingTransitionPrompt(
     val postponeAtMillis: Long = 0L,
     val postponeDisplay: String = "",
     val commentText: String? = null,
-    val transitions: List<JiraTransitionOption> = emptyList()
+    val transitions: List<JiraTransitionOption> = emptyList(),
+    val diagnosticOnly: Boolean = false,
+    val statusMessage: String = ""
 )
 
 data class DesktopUiState(
@@ -1813,7 +1815,8 @@ class DesktopController(
         ticketKey: String,
         action: TicketWorkflowAction,
         commentText: String? = null,
-        explicitTransitionId: String? = null
+        explicitTransitionId: String? = null,
+        priorWorklogSaved: Boolean = false
     ) {
         val cur = _state.value
         _state.update { it.copy(isPerformingAction = true, errorBanner = null, pendingTransitionPrompt = null) }
@@ -1834,7 +1837,9 @@ class DesktopController(
                                 ticketKey = ticketKey,
                                 action = action,
                                 commentText = commentText,
-                                transitions = outcome.availableTransitions
+                                transitions = outcome.availableTransitions,
+                                diagnosticOnly = outcome.diagnosticOnly,
+                                statusMessage = outcome.statusMessage + if (priorWorklogSaved) " Worklog уже записан; не добавляйте его повторно." else ""
                             )
                         )
                     }
@@ -1867,7 +1872,7 @@ class DesktopController(
                 _state.update {
                     it.copy(
                         isPerformingAction = false,
-                        errorBanner = "Не удалось выполнить переход: ${err.message}"
+                        errorBanner = "Не удалось выполнить переход: ${err.message}" + if (priorWorklogSaved) " Worklog уже записан; проверьте его перед повтором." else ""
                     )
                 }
             }
@@ -1902,7 +1907,9 @@ class DesktopController(
                                 isPostpone = true,
                                 postponeAtMillis = scheduledAtMillis,
                                 postponeDisplay = scheduledDisplay,
-                                transitions = outcome.availableTransitions
+                                transitions = outcome.availableTransitions,
+                                diagnosticOnly = outcome.diagnosticOnly,
+                                statusMessage = outcome.statusMessage
                             )
                         )
                     }
@@ -2945,7 +2952,7 @@ class DesktopController(
                     return@launch
                 }
             }
-            performTicketAction(ticketKey, TicketWorkflowAction.COMPLETE, commentText?.ifBlank { null })
+            performTicketAction(ticketKey, TicketWorkflowAction.COMPLETE, commentText?.ifBlank { null }, priorWorklogSaved = worklogMinutes != null && worklogMinutes > 0 && cur.settings.isConfigured)
         }
     }
 

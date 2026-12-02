@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +41,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import com.helpdesk.jiraagent.data.TicketWorkflowAction
+import com.helpdesk.jiraagent.data.diagnosticLabel
 import com.helpdesk.jiraagent.domain.BelarusWorkCalendar
 import com.helpdesk.jiraagent.model.DarkThemePreset
 import com.helpdesk.jiraagent.model.LightThemePreset
@@ -351,10 +353,18 @@ fun main(args: Array<String>) = application {
                 state.pendingTransitionPrompt?.let { prompt ->
                     DesktopWorkspaceAlert(
                         onDismissRequest = { controller.cancelTransitionPrompt() },
-                        title = { Text("Выберите переход Jira для ${prompt.ticketKey}", fontWeight = FontWeight.Bold) },
+                        title = { Text(if (prompt.diagnosticOnly) "Переход ${prompt.ticketKey}: данные Jira" else "Выберите переход Jira для ${prompt.ticketKey}", fontWeight = FontWeight.Bold) },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                prompt.transitions.forEach { tr ->
+                            Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (prompt.statusMessage.isNotBlank()) Text(prompt.statusMessage)
+                                if (prompt.diagnosticOnly) {
+                                    SelectionContainer {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (prompt.transitions.isEmpty()) Text("Доступных переходов нет.")
+                                            prompt.transitions.forEach { tr -> Text(tr.diagnosticLabel()) }
+                                        }
+                                    }
+                                } else prompt.transitions.forEach { tr ->
                                     Button(
                                         onClick = {
                                             if (prompt.isPostpone) {

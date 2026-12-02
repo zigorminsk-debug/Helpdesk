@@ -76,7 +76,7 @@ object OfflineQueueProcessor {
                 ).mapCatching { outcome ->
                     outcome.updatedTicket?.let { repo.upsertSingleTicket(it) }
                     if (outcome.needsManualTransitionChoice) {
-                        throw JiraApiException("Нужен выбор перехода: откройте заявку, выберите переход вручную и удалите этот пункт из очереди.")
+                        throw JiraApiException(if (outcome.diagnosticOnly) "Закрытие не подтверждено: откройте заявку и проверьте доступные переходы в Jira. После проверки удалите пункт из очереди." else "Нужен выбор перехода: откройте заявку, выберите переход вручную и удалите этот пункт из очереди.")
                     }
                 }
             }

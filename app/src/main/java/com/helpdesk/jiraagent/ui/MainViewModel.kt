@@ -111,6 +111,7 @@ data class TicketActionUiState(
     val statusMessage: String? = null,
     val isError: Boolean = false,
     val manualTransitionPrompt: Boolean = false,
+    val transitionDiagnosticOnly: Boolean = false,
     val pendingAction: TicketWorkflowAction? = null,
     val pendingComment: String? = null,
     val pendingPostponeAtMillis: Long? = null,
@@ -777,6 +778,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusMessage = outcome.statusMessage,
                     isError = false,
                     manualTransitionPrompt = outcome.needsManualTransitionChoice,
+                    transitionDiagnosticOnly = outcome.diagnosticOnly,
                     pendingAction = outcome.pendingAction,
                     pendingComment = if (outcome.needsManualTransitionChoice) commentText else null,
                     availableTransitions = outcome.availableTransitions
@@ -930,6 +932,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusMessage = outcome.statusMessage,
                         isError = false,
                         manualTransitionPrompt = true,
+                        transitionDiagnosticOnly = outcome.diagnosticOnly,
                         pendingAction = TicketWorkflowAction.COMPLETE,
                         pendingPostponeAtMillis = scheduledAtMillis,
                         pendingPostponeDisplay = scheduledDisplay,
