@@ -114,6 +114,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.helpdesk.jiraagent.data.InAppBannerAlert
 import com.helpdesk.jiraagent.domain.EngineerNameResolver
 import com.helpdesk.jiraagent.model.ClientTechPassportCodec
+import com.helpdesk.jiraagent.notification.TicketSpeechAnnouncer
 import com.helpdesk.jiraagent.notification.AlertSoundPlayer
 import com.helpdesk.jiraagent.notification.NotificationHelper
 import com.helpdesk.jiraagent.ui.AppUpdateUiState
@@ -756,6 +757,7 @@ private fun HelpdeskMainRoot(viewModel: MainViewModel) {
                     viewModel.dismissInAppBanner()
                     viewModel.openTicket(key)
                 },
+                onPauseTicket = { key -> AlertSoundPlayer.stopCurrent(); TicketSpeechAnnouncer.stopSpeaking(); viewModel.pauseUnacceptedTicketAlerts(key) },
                 onTakeInWork = { key ->
                     AlertSoundPlayer.stopCurrent()
                     viewModel.quickTakeTicketInWork(key)
@@ -1378,6 +1380,7 @@ private fun HelpdeskMainRoot(viewModel: MainViewModel) {
             viewModel.dismissInAppBanner()
             viewModel.openTicket(key)
         },
+        onPauseTicket = { key -> AlertSoundPlayer.stopCurrent(); TicketSpeechAnnouncer.stopSpeaking(); viewModel.pauseUnacceptedTicketAlerts(key) },
         onTakeInWork = { key ->
             AlertSoundPlayer.stopCurrent()
             viewModel.quickTakeTicketInWork(key)
@@ -1408,6 +1411,7 @@ private fun InAppFloatingBannerOverlay(
     bannerAlert: InAppBannerAlert?,
     onOpenTicket: (String) -> Unit,
     onTakeInWork: (String) -> Unit,
+    onPauseTicket: (String) -> Unit,
     onOpenZabbix: () -> Unit,
     onAckZabbix: (ZabbixProblem) -> Unit,
     onMuteZabbix: (ZabbixProblem) -> Unit,
@@ -1571,6 +1575,14 @@ private fun InAppFloatingBannerOverlay(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("В работу", color = Color.White, maxLines = 1, softWrap = false)
+                        }
+
+                        if (com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(ticket)) {
+                            Button(onClick = { onPauseTicket(ticket.key) }, modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF475569))) {
+                                Text("Пауза", color = Color.White, maxLines = 1, softWrap = false)
+                            }
                         }
 
                         Button(

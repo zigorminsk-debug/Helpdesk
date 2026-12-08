@@ -103,6 +103,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return
         }
 
+        if (action == ACTION_PAUSE_UNACCEPTED) {
+            val key = intent.getStringExtra(EXTRA_TICKET_KEY)?.trim().orEmpty()
+            if (key.isBlank()) return
+            val repo = SettingsRepository.getInstance(context.applicationContext)
+            runCatching { repo.pauseUnacceptedAlert(key) }.onSuccess {
+                AlertSoundPlayer.stopCurrent()
+                TicketSpeechAnnouncer.stopSpeaking()
+                val id = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
+                if (id != -1) NotificationManagerCompat.from(context).cancel(id)
+                if (repo.latestInAppBanner.value?.ticket?.key.equals(key, true)) repo.dismissInAppBanner()
+                Toast.makeText(context, "Повторы $key на паузе до взятия в работу", Toast.LENGTH_LONG).show()
+            }.onFailure { Toast.makeText(context, "Не удалось сохранить паузу", Toast.LENGTH_LONG).show() }
+            return
+        }
+
         if (action != ACTION_TAKE_TICKET_IN_WORK) return
         val ticketKey = intent.getStringExtra(EXTRA_TICKET_KEY)?.trim().orEmpty()
         if (ticketKey.isEmpty()) return
@@ -191,6 +206,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_PAUSE_UNACCEPTED = "com.helpdesk.jiraagent.action.PAUSE_UNACCEPTED"
         const val ACTION_TAKE_TICKET_IN_WORK = "com.helpdesk.jiraagent.action.TAKE_TICKET_IN_WORK"
         const val ACTION_ACK_ZABBIX_PROBLEM = "com.helpdesk.jiraagent.action.ACK_ZABBIX_PROBLEM"
         const val ACTION_MUTE_ZABBIX_PROBLEM = "com.helpdesk.jiraagent.action.MUTE_ZABBIX_PROBLEM"

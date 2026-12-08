@@ -205,6 +205,7 @@ data class AppSettings(
     val adminChatNotificationsEnabled: Boolean = true,
     val staleTicketReminderEnabled: Boolean = true,
     val staleTicketReminderMinutes: Int = 15,
+    val staleTicketRepeatMinutes: Int = 15,
     val quickReplyTemplates: List<String> = DEFAULT_QUICK_REPLY_TEMPLATES,
     val ttsReadoutMode: TtsReadoutMode = TtsReadoutMode.HEADSET_ONLY,
     val stormProtectionEnabled: Boolean = true,

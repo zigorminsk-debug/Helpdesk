@@ -1344,11 +1344,12 @@ fun ServerSettingsScreen(
                 }
 
                 if (draft.staleTicketReminderEnabled) {
+                    Text("Первое напоминание после создания:", style = MaterialTheme.typography.bodySmall)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(10, 15, 30, 60).forEach { mins ->
+                        listOf(5, 10, 15, 30, 60, 120, 240).forEach { mins ->
                             FilterChip(
                                 selected = draft.staleTicketReminderMinutes == mins,
                                 onClick = {
@@ -1360,6 +1361,15 @@ fun ServerSettingsScreen(
                             )
                         }
                     }
+                    Text("Повторять каждые:", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5, 10, 15, 30, 60, 120, 240).forEach { mins ->
+                            FilterChip(selected = draft.staleTicketRepeatMinutes == mins, onClick = {
+                                val updated = draft.copy(staleTicketRepeatMinutes = mins); draft = updated; onSaveSettings(updated)
+                            }, label = { Text("$mins мин") })
+                        }
+                    }
+                    Text("Пауза в уведомлении действует только для выбранной заявки до изменения её статуса.", style = MaterialTheme.typography.bodySmall)
                 }
 
                 Row(

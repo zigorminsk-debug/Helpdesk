@@ -160,7 +160,7 @@ fun DesktopTicketsWorkspace(
     }
 
     val newCount = newAllList.size
-    val staleThresholdMin = state.settings.staleTicketReminderMinutes.coerceIn(5, 120)
+    val staleThresholdMin = state.settings.staleTicketReminderMinutes.coerceIn(5, 240)
     val staleNewCount = remember(newAllList, staleThresholdMin, nowMs) {
         newAllList.count { t ->
             t.createdEpochMillis > 0L &&

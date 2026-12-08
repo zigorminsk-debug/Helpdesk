@@ -504,6 +504,7 @@ class SettingsRepository private constructor(context: Context) {
         val serverChanged = newSettings.serverUrl.trim() != _appSettings.value.serverUrl.trim()
         if (serverChanged || newSettings.usernameOrEmail.trim() != _appSettings.value.usernameOrEmail.trim()) {
             com.helpdesk.jiraagent.service.TicketReminderScheduler.clear(appContext)
+            cachePrefs.edit().remove(KEY_UNACCEPTED_ALERT_STATE).commit()
         }
         val zabbixChanged = newSettings.zabbixUrl.trim() != _appSettings.value.zabbixUrl.trim() ||
             newSettings.zabbixLogin.trim() != _appSettings.value.zabbixLogin.trim()
@@ -545,6 +546,7 @@ class SettingsRepository private constructor(context: Context) {
             .putBoolean(KEY_ADMIN_CHAT_NOTIFICATIONS, newSettings.adminChatNotificationsEnabled)
             .putBoolean(KEY_STALE_REMINDER_ENABLED, newSettings.staleTicketReminderEnabled)
             .putInt(KEY_STALE_REMINDER_MINUTES, newSettings.staleTicketReminderMinutes.coerceIn(5, 240))
+            .putInt(KEY_STALE_REPEAT_MINUTES, newSettings.staleTicketRepeatMinutes.coerceIn(5, 240))
             .putString(KEY_QUICK_REPLY_TEMPLATES_JSON, gson.toJson(newSettings.quickReplyTemplates))
             .putString(KEY_TTS_READOUT_MODE, newSettings.ttsReadoutMode.name)
             .putBoolean(KEY_STORM_PROTECTION_ENABLED, newSettings.stormProtectionEnabled)
@@ -1021,36 +1023,39 @@ class SettingsRepository private constructor(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * Returns NEW unassigned client tickets that have waited longer than [reminderMinutes]
-     * and have not yet triggered a stale escalation reminder.
-     */
-    @Synchronized
-    fun findDueStaleUnassignedTickets(
-        polled: List<HelpdeskTicket>,
-        reminderMinutes: Int,
-        nowMillis: Long = System.currentTimeMillis()
-    ): List<HelpdeskTicket> {
-        val thresholdMs = reminderMinutes.coerceAtLeast(5) * 60_000L
-        val maxLookbackMs = 12L * 3600_000L
-        val reminded = cachePrefs.getStringSet(KEY_STALE_REMINDED_KEYS, emptySet())?.toMutableSet()
-            ?: mutableSetOf()
+    private fun readUnacceptedAlertState(): com.helpdesk.jiraagent.domain.UnacceptedAlertState = runCatching {
+        gson.fromJson(cachePrefs.getString(KEY_UNACCEPTED_ALERT_STATE, null), com.helpdesk.jiraagent.domain.UnacceptedAlertState::class.java)
+    }.getOrNull() ?: com.helpdesk.jiraagent.domain.UnacceptedAlertState()
 
-        val due = mutableListOf<HelpdeskTicket>()
-        for (ticket in polled) {
-            if (!com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(ticket)) continue
-            if (ticket.createdEpochMillis <= 0L) continue
-            val ageMs = nowMillis - ticket.createdEpochMillis
-            if (ageMs in thresholdMs..maxLookbackMs && reminded.add(ticket.key)) {
-                due.add(ticket)
-            }
-        }
+    private fun writeUnacceptedAlertState(state: com.helpdesk.jiraagent.domain.UnacceptedAlertState) {
+        check(cachePrefs.edit().putString(KEY_UNACCEPTED_ALERT_STATE, gson.toJson(state)).commit())
+    }
 
-        if (due.isNotEmpty()) {
-            val bounded = if (reminded.size > 500) reminded.toList().takeLast(500).toSet() else reminded
-            cachePrefs.edit().putStringSet(KEY_STALE_REMINDED_KEYS, bounded).apply()
-        }
-        return due
+    @Synchronized fun pauseUnacceptedAlert(key: String) {
+        val rules = com.helpdesk.jiraagent.domain.UnacceptedAlertRules
+        writeUnacceptedAlertState(rules.pause(readUnacceptedAlertState(), key))
+    }
+
+    @Synchronized fun observeUnacceptedAlerts(tickets: List<HelpdeskTicket>) {
+        val rules = com.helpdesk.jiraagent.domain.UnacceptedAlertRules
+        val current = readUnacceptedAlertState()
+        val updated = rules.observe(current, tickets)
+        if (updated != current) writeUnacceptedAlertState(updated)
+    }
+
+    @Synchronized fun isUnacceptedAlertPaused(key: String): Boolean =
+        com.helpdesk.jiraagent.domain.UnacceptedAlertRules.key(key) in readUnacceptedAlertState().pausedKeys
+
+    @Synchronized fun shouldAlertNewTicket(ticket: HelpdeskTicket, enabled: Boolean, repeatMinutes: Int, now: Long): Boolean =
+        com.helpdesk.jiraagent.domain.UnacceptedAlertRules.allowNew(ticket, readUnacceptedAlertState(), enabled, repeatMinutes, now)
+
+    @Synchronized fun recordUnacceptedAlerts(keys: Collection<String>, now: Long) {
+        if (keys.isNotEmpty()) writeUnacceptedAlertState(com.helpdesk.jiraagent.domain.UnacceptedAlertRules.record(readUnacceptedAlertState(), keys, now))
+    }
+
+    @Synchronized fun findDueStaleUnassignedTickets(polled: List<HelpdeskTicket>, reminderMinutes: Int, repeatMinutes: Int, nowMillis: Long): List<HelpdeskTicket> {
+        val state = readUnacceptedAlertState()
+        return polled.filter { com.helpdesk.jiraagent.domain.UnacceptedAlertRules.due(it, state, reminderMinutes, repeatMinutes, nowMillis) }
     }
 
     private fun loadCachedChatMessages(): List<AdminChatMessage> {
@@ -1518,6 +1523,7 @@ class SettingsRepository private constructor(context: Context) {
             adminChatNotificationsEnabled = prefs.getBoolean(KEY_ADMIN_CHAT_NOTIFICATIONS, true),
             staleTicketReminderEnabled = prefs.getBoolean(KEY_STALE_REMINDER_ENABLED, true),
             staleTicketReminderMinutes = prefs.getInt(KEY_STALE_REMINDER_MINUTES, 15).coerceIn(5, 240),
+            staleTicketRepeatMinutes = prefs.getInt(KEY_STALE_REPEAT_MINUTES, 15).coerceIn(5, 240),
             quickReplyTemplates = loadQuickReplyTemplates(),
             ttsReadoutMode = enumOrDefault(prefs.getString(KEY_TTS_READOUT_MODE, null), TtsReadoutMode.HEADSET_ONLY),
             stormProtectionEnabled = prefs.getBoolean(KEY_STORM_PROTECTION_ENABLED, true),
@@ -1713,6 +1719,8 @@ class SettingsRepository private constructor(context: Context) {
         private const val KEY_PINNED_SHIFT_NOTE = "pinned_shift_note"
         private const val KEY_OFFLINE_QUEUE_JSON = "offline_queue_json"
         private const val KEY_STALE_REMINDED_KEYS = "stale_reminded_ticket_keys"
+        private const val KEY_STALE_REPEAT_MINUTES = "stale_repeat_minutes"
+        private const val KEY_UNACCEPTED_ALERT_STATE = "unaccepted_alert_state_v1"
         private const val KEY_REPAIR_ITEMS_JSON = "repair_equipment_items_json"
         private const val KEY_RESOLVED_REPAIR_ROOM_KEY = "resolved_repair_room_key"
         private const val KEY_CLIENT_DIRECTORY_JSON = "client_directory_entries_json"

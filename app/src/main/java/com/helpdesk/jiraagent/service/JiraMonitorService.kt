@@ -379,27 +379,32 @@ class JiraMonitorService : Service() {
                 polled = tickets,
                 isNotificationWindowOpen = schedule.isAllowedNow
             )
+            repository.observeUnacceptedAlerts(tickets)
+            val audibleNew = newClientTickets.filter { repository.shouldAlertNewTicket(it, settings.staleTicketReminderEnabled, settings.staleTicketRepeatMinutes, nowMillis) }
             if (schedule.isAllowedNow) {
-                if (settings.stormProtectionEnabled && newClientTickets.size >= 3) {
-                    NotificationHelper.showTicketStormBanner(applicationContext, newClientTickets)
+                if (settings.stormProtectionEnabled && audibleNew.size >= 3) {
+                    NotificationHelper.showTicketStormBanner(applicationContext, audibleNew)
                 } else {
-                    for (ticket in newClientTickets) {
+                    for (ticket in audibleNew) {
                         NotificationHelper.showClientTicketBanner(applicationContext, ticket)
                     }
                 }
+                repository.recordUnacceptedAlerts(audibleNew.map { it.key }, nowMillis)
                 if (settings.staleTicketReminderEnabled) {
                     val staleDue = repository.findDueStaleUnassignedTickets(
-                        polled = repository.tickets.value,
+                        polled = tickets,
                         reminderMinutes = settings.staleTicketReminderMinutes,
+                        repeatMinutes = settings.staleTicketRepeatMinutes,
                         nowMillis = nowMillis
                     )
                     for (stale in staleDue) {
-                        if (newClientTickets.none { it.key == stale.key }) {
+                        if (audibleNew.none { it.key == stale.key }) {
                             NotificationHelper.showClientTicketBanner(
                                 context = applicationContext,
                                 ticket = stale,
                                 customTitleSuffix = "Не взята > ${settings.staleTicketReminderMinutes} мин!"
                             )
+                            repository.recordUnacceptedAlerts(listOf(stale.key), nowMillis)
                         }
                     }
                 }

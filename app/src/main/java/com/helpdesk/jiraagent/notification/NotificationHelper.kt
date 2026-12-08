@@ -301,6 +301,17 @@ object NotificationHelper {
             takePendingIntent
         )
 
+        if (com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(ticket)) {
+            val pauseIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_PAUSE_UNACCEPTED
+                putExtra(NotificationActionReceiver.EXTRA_TICKET_KEY, ticket.key)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                data = android.net.Uri.parse("helpcsl://pause/" + android.net.Uri.encode(ticket.key))
+            }
+            val pausePending = PendingIntent.getBroadcast(context, requestCode + 3, pauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(0, "Пауза", pausePending)
+        }
+
         if (primaryPhone != null) {
             val callViaAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -370,7 +381,7 @@ object NotificationHelper {
             "• ${it.reporterName.ifBlank { "Клиент" }} (${it.key}): ${it.summary.take(55)}"
         } + if (tickets.size > 6) "\n…и ещё ${tickets.size - 6} заявок" else ""
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_CLIENT_BANNER)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CLIENT_BANNER)
             .setSmallIcon(R.drawable.ic_notification_ticket)
             .setColor(0xFFF7631B.toInt())
             .setContentTitle("⚡ Шторм заявок: ${tickets.size} новых обращений")
@@ -382,7 +393,19 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .addAction(0, "Открыть очередь", pendingIntent)
-            .build()
+
+        val target = tickets.lastOrNull()?.takeIf { com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(it) }
+        if (target != null) {
+            val pauseIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_PAUSE_UNACCEPTED
+                putExtra(NotificationActionReceiver.EXTRA_TICKET_KEY, target.key)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 7700)
+                data = android.net.Uri.parse("helpcsl://pause/" + android.net.Uri.encode(target.key))
+            }
+            val pending = PendingIntent.getBroadcast(context, target.key.hashCode() + 4, pauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(0, "Пауза ${target.key}", pending)
+        }
+        val notification = builder.build()
 
         NotificationManagerCompat.from(context).notify(7700, notification)
     }

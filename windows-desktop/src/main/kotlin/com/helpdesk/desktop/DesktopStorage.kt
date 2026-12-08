@@ -139,6 +139,7 @@ class DesktopStorage {
                     zabbixPassword = (s.zabbixPassword as String?).orEmpty(),
                     zabbixMinAlertSeverity = migratedMinSev,
                     offHoursPollIntervalMinutes = s.normalizedOffHoursPollMinutes,
+                    staleTicketRepeatMinutes = s.staleTicketRepeatMinutes.takeIf { it in 5..240 } ?: 15,
                     themeMode = (s.themeMode as AppThemeMode?) ?: AppThemeMode.SYSTEM,
                     darkThemePreset = (s.darkThemePreset as DarkThemePreset?) ?: DarkThemePreset.CSL_NAVY,
                     lightThemePreset = (s.lightThemePreset as com.helpdesk.jiraagent.model.LightThemePreset?) ?: com.helpdesk.jiraagent.model.LightThemePreset.CLASSIC,
@@ -264,6 +265,27 @@ class DesktopStorage {
         }
     }
 
+    private val unacceptedFile = File(dataDir, "unaccepted_alerts.enc")
+
+    @Synchronized fun loadUnacceptedAlerts(): com.helpdesk.jiraagent.domain.UnacceptedAlertState = runCatching {
+        if (!unacceptedFile.exists()) return com.helpdesk.jiraagent.domain.UnacceptedAlertState()
+        val bytes = Base64.getDecoder().decode(unacceptedFile.readText())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        gson.fromJson(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), StandardCharsets.UTF_8), com.helpdesk.jiraagent.domain.UnacceptedAlertState::class.java)
+            ?: com.helpdesk.jiraagent.domain.UnacceptedAlertState()
+    }.getOrDefault(com.helpdesk.jiraagent.domain.UnacceptedAlertState())
+
+    @Synchronized fun saveUnacceptedAlerts(state: com.helpdesk.jiraagent.domain.UnacceptedAlertState) {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
+        val temp = File(dataDir, "unaccepted_alerts.tmp")
+        temp.writeText(Base64.getEncoder().encodeToString(iv + cipher.doFinal(gson.toJson(state).toByteArray(StandardCharsets.UTF_8))))
+        try { java.nio.file.Files.move(temp.toPath(), unacceptedFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        catch (_: java.nio.file.AtomicMoveNotSupportedException) { java.nio.file.Files.move(temp.toPath(), unacceptedFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+    }
+
     private val remindersFile = File(dataDir, "ticket_reminders.enc")
 
     @Synchronized
@@ -324,6 +346,7 @@ class DesktopStorage {
     fun wipeAllPersistedData(keptServerUrl: String, keptConfluenceUrl: String) {
         runCatching { if (stateFile.exists()) stateFile.delete() }
         runCatching { remindersFile.delete() }
+        runCatching { unacceptedFile.delete() }
         runCatching { solutionsFile.delete() }
         runCatching { File(dataDir, "confirmed_solutions.tmp").delete() }
         saveState(

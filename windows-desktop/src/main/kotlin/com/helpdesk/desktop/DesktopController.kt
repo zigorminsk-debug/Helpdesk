@@ -93,6 +93,7 @@ data class DesktopToastAlert(
     val subtitle: String,
     val ticketKey: String?,
     val isStormSummary: Boolean = false,
+    val pauseTicketKey: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -234,7 +235,8 @@ class DesktopController(
     private val deferredTicketKeys = persisted.deferredAlertKeys.toMutableSet()
     private val notifiedZabbixKeys = persisted.seenZabbixAlertKeys.toMutableSet()
     private val deferredZabbixKeys = persisted.deferredZabbixAlertKeys.toMutableSet()
-    private val lastStaleReminderByKey = mutableMapOf<String, Long>()
+    private val unacceptedLock = Any()
+    private var unacceptedState = storage.loadUnacceptedAlerts()
     val sessionStartedEpochMs: Long = System.currentTimeMillis()
     private var baselineInitialized: Boolean = persisted.baselineInitialized
     private var zabbixBaselineInitialized: Boolean = persisted.zabbixBaselineInitialized
@@ -521,7 +523,7 @@ class DesktopController(
         wikiPageDetailCache.clear()
         notifiedTicketKeys.clear()
         deferredTicketKeys.clear()
-        lastStaleReminderByKey.clear()
+        synchronized(unacceptedLock) { unacceptedState = com.helpdesk.jiraagent.domain.UnacceptedAlertState() }
         baselineInitialized = false
         seenChatIds = emptySet()
 
@@ -990,7 +992,13 @@ class DesktopController(
     fun saveSettings(newSettings: AppSettings) {
         val old = _state.value.settings
         if (old.serverUrl.trim() != newSettings.serverUrl.trim() || old.usernameOrEmail.trim() != newSettings.usernameOrEmail.trim()) {
-            val cleared = runCatching { storage.saveTicketReminders(emptyList()) }
+            val cleared = runCatching {
+                storage.saveTicketReminders(emptyList())
+                synchronized(unacceptedLock) {
+                    val empty = com.helpdesk.jiraagent.domain.UnacceptedAlertState()
+                    storage.saveUnacceptedAlerts(empty); unacceptedState = empty
+                }
+            }
             if (cleared.isFailure) {
                 _state.update { it.copy(errorBanner = "Не удалось очистить личные напоминания; настройки не сохранены") }
                 return
@@ -1172,6 +1180,10 @@ class DesktopController(
                         }
                     }
 
+                    synchronized(unacceptedLock) {
+                        val next = com.helpdesk.jiraagent.domain.UnacceptedAlertRules.observe(unacceptedState, fetched)
+                        if (next != unacceptedState) { storage.saveUnacceptedAlerts(next); unacceptedState = next }
+                    }
                     val ticketClients = fetched.mapNotNull { t ->
                         if (!t.isClientTicket) null
                         else ClientDirectoryEntry(
@@ -1211,8 +1223,11 @@ class DesktopController(
                     }
                     persistCurrentState()
 
-                    if (freshNewClientTickets.isNotEmpty()) {
-                        triggerNewTicketAlerts(freshNewClientTickets)
+                    val audibleFresh = synchronized(unacceptedLock) {
+                        freshNewClientTickets.filter { com.helpdesk.jiraagent.domain.UnacceptedAlertRules.allowNew(it, unacceptedState, cur.settings.staleTicketReminderEnabled, cur.settings.staleTicketRepeatMinutes, System.currentTimeMillis()) }
+                    }
+                    if (audibleFresh.isNotEmpty()) {
+                        triggerNewTicketAlerts(audibleFresh)
                     } else if (!isInitialBoot && allowAlertsNow) {
                         checkStaleUnacceptedTickets(fetched)
                     }
@@ -1299,6 +1314,15 @@ class DesktopController(
             onOpen = {
                 bringWindowToFrontAndOpenTicket(alert.ticketKey)
             },
+            onPause = alert.pauseTicketKey?.let { key -> {
+                runCatching {
+                    synchronized(unacceptedLock) {
+                        val next = com.helpdesk.jiraagent.domain.UnacceptedAlertRules.pause(unacceptedState, key)
+                        storage.saveUnacceptedAlerts(next); unacceptedState = next
+                    }
+                }.onSuccess { _state.update { it.copy(activePopupAlert = null, statusBanner = "Повторы $key на паузе до взятия в работу") } }
+                    .onFailure { _state.update { it.copy(errorBanner = "Не удалось сохранить паузу: ${it.message}") } }
+            } },
             onDismissed = {
                 _state.update { st ->
                     if (st.activePopupAlert?.id == alert.id) st.copy(activePopupAlert = null) else st
@@ -1710,7 +1734,8 @@ class DesktopController(
                 title = "⚡ Шторм заявок: +${freshTickets.size} новых",
                 subtitle = freshTickets.take(3).joinToString(" · ") { "${it.reporterName} (${it.key})" },
                 ticketKey = freshTickets.first().key,
-                isStormSummary = true
+                isStormSummary = true,
+                pauseTicketKey = freshTickets.first().takeIf { com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(it) }?.key
             )
         } else {
             val top = freshTickets.last()
@@ -1719,10 +1744,15 @@ class DesktopController(
                 title = "🔔 ${top.reporterName.ifBlank { "Новая заявка" }} · ${top.key}",
                 subtitle = top.summary,
                 ticketKey = top.key,
-                isStormSummary = false
+                isStormSummary = false,
+                pauseTicketKey = top.takeIf { com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(it) }?.key
             )
         }
 
+        synchronized(unacceptedLock) {
+            val next = com.helpdesk.jiraagent.domain.UnacceptedAlertRules.record(unacceptedState, freshTickets.map { it.key }, System.currentTimeMillis())
+            storage.saveUnacceptedAlerts(next); unacceptedState = next
+        }
         emitDesktopAlert(alert, playSound = true)
         if (settings.ttsReadoutMode == TtsReadoutMode.ALWAYS) {
             val top = freshTickets.last()
@@ -1734,33 +1764,16 @@ class DesktopController(
         val cur = _state.value
         val settings = cur.settings
         if (!settings.staleTicketReminderEnabled) return
-        val thresholdMinutes = settings.staleTicketReminderMinutes.coerceIn(5, 120)
-        val thresholdMs = thresholdMinutes * 60_000L
+        val thresholdMinutes = settings.staleTicketReminderMinutes.coerceIn(5, 240)
         val nowMs = System.currentTimeMillis()
 
-        // Clean up keys no longer in NEW stage
-        val activeNewKeys = tickets.asSequence()
-            .filter { com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(it) }
-            .map { it.key }
-            .toSet()
-        synchronized(lastStaleReminderByKey) {
-            lastStaleReminderByKey.keys.retainAll(activeNewKeys)
-        }
-
-        val overdueCandidates = tickets.filter { t ->
-            com.helpdesk.jiraagent.domain.AutomaticTicketAlertPolicy.eligibleUnassigned(t) &&
-                t.createdEpochMillis > 0L &&
-                (nowMs - t.createdEpochMillis) >= thresholdMs
-        }
-        if (overdueCandidates.isEmpty()) return
-
-        val dueForReminder = synchronized(lastStaleReminderByKey) {
-            overdueCandidates.filter { t ->
-                val lastReminded = lastStaleReminderByKey[t.key] ?: t.createdEpochMillis
-                (nowMs - lastReminded) >= thresholdMs
-            }.also { list ->
-                list.forEach { lastStaleReminderByKey[it.key] = nowMs }
+        val dueForReminder = synchronized(unacceptedLock) {
+            val due = tickets.filter { com.helpdesk.jiraagent.domain.UnacceptedAlertRules.due(it, unacceptedState, thresholdMinutes, settings.staleTicketRepeatMinutes, nowMs) }
+            if (due.isNotEmpty()) {
+                val next = com.helpdesk.jiraagent.domain.UnacceptedAlertRules.record(unacceptedState, due.map { it.key }, nowMs)
+                storage.saveUnacceptedAlerts(next); unacceptedState = next
             }
+            due
         }
         if (dueForReminder.isEmpty()) return
 
@@ -1772,7 +1785,8 @@ class DesktopController(
                 title = "⏰ Ждёт реакции ${waitMins} мин · ${oldest.key}",
                 subtitle = "${oldest.reporterName.ifBlank { "Клиент" }}: ${oldest.summary}",
                 ticketKey = oldest.key,
-                isStormSummary = false
+                isStormSummary = false,
+                pauseTicketKey = oldest.key
             )
         } else {
             DesktopToastAlert(
@@ -1780,7 +1794,8 @@ class DesktopController(
                 title = "⏰ Не приняты в работу: ${dueForReminder.size} заявки (> $thresholdMinutes мин)",
                 subtitle = dueForReminder.take(3).joinToString(" · ") { "${it.key} (${it.reporterName})" },
                 ticketKey = oldest.key,
-                isStormSummary = true
+                isStormSummary = true,
+                pauseTicketKey = oldest.key
             )
         }
         emitDesktopAlert(alert, playSound = true)

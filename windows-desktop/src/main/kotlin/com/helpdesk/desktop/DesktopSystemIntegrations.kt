@@ -296,7 +296,8 @@ object DesktopNativePopupManager {
         alert: DesktopToastAlert,
         onTakeInWork: ((String) -> Unit)?,
         onOpen: () -> Unit,
-        onDismissed: () -> Unit
+        onDismissed: () -> Unit,
+        onPause: (() -> Unit)? = null
     ) {
         if (GraphicsEnvironment.isHeadless()) return
 
@@ -437,6 +438,14 @@ object DesktopNativePopupManager {
                     actionsPanel.add(takeBtn)
                 }
 
+                if (onPause != null && alert.pauseTicketKey != null) {
+                    actionsPanel.add(createCrispPopupButton(
+                        label = if (alert.isStormSummary) "Пауза ${alert.pauseTicketKey}" else "Пауза",
+                        fillBg = Color(71, 85, 105), hoverBg = Color(100, 116, 139), borderCol = Color(148, 163, 184),
+                        onClick = { dismissCurrentInternal(notifyCallback = false); onPause() }
+                    ))
+                }
+
                 val openBtn = createCrispPopupButton(
                     label = "Открыть",
                     fillBg = borderOrange,
@@ -453,7 +462,7 @@ object DesktopNativePopupManager {
                 root.add(bodyArea, BorderLayout.CENTER)
                 root.add(actionsPanel, BorderLayout.SOUTH)
 
-                val toastWidth = 430
+                val toastWidth = if (onPause != null && alert.isStormSummary) 520 else 430
                 val toastHeight = 152
                 root.preferredSize = Dimension(toastWidth, toastHeight)
                 dialog.contentPane = root

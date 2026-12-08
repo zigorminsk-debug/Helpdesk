@@ -345,6 +345,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var liveChatPollJob: Job? = null
 
+    fun pauseUnacceptedTicketAlerts(key: String) {
+        runCatching { repository.pauseUnacceptedAlert(key) }.onSuccess {
+            repository.dismissInAppBanner()
+            androidx.core.app.NotificationManagerCompat.from(appContext).cancel(2000 + (key.hashCode() and 0x7FFFFFFF) % 100_000)
+            Toast.makeText(appContext, "Повторы $key на паузе до взятия в работу", Toast.LENGTH_LONG).show()
+        }.onFailure { Toast.makeText(appContext, "Не удалось сохранить паузу", Toast.LENGTH_LONG).show() }
+    }
+
     fun dismissInAppBanner() {
         repository.dismissInAppBanner()
     }
