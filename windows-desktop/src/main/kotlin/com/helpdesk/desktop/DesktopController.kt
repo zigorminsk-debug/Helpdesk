@@ -1321,7 +1321,7 @@ class DesktopController(
                         storage.saveUnacceptedAlerts(next); unacceptedState = next
                     }
                 }.onSuccess { _state.update { it.copy(activePopupAlert = null, statusBanner = "Повторы $key на паузе до взятия в работу") } }
-                    .onFailure { _state.update { it.copy(errorBanner = "Не удалось сохранить паузу: ${it.message}") } }
+                    .onFailure { err -> _state.update { it.copy(errorBanner = "Не удалось сохранить паузу: ${err.message}") } }
             } },
             onDismissed = {
                 _state.update { st ->
