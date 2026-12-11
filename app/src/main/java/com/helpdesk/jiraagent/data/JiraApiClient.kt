@@ -196,6 +196,21 @@ class JiraApiClient {
         return this
     }
 
+    /** Lightweight, read-only reachability confirmation; HTTP auth/permission errors mean Jira answered. */
+    suspend fun probeJiraReachability(settings: AppSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = normalizeBaseUrl(settings.serverUrl)
+            val version = if (isCloudTarget(settings, baseUrl)) "3" else "2"
+            val req = Request.Builder().url("$baseUrl/rest/api/$version/myself").get().applyAuth(settings).build()
+            try {
+                val (code, body) = executeIdempotentCallWithRetry(settings, req)
+                if (code !in 200..299) throw mapHttpError(code, body)
+            } catch (e: Exception) {
+                throw wrapNetworkException(e, settings.trustSelfSignedSsl)
+            }
+        }
+    }
+
     /**
      * Tests connectivity and authentication against `/rest/api/2/myself` or `/rest/api/3/myself`.
      * Returns the authenticated user's display name.

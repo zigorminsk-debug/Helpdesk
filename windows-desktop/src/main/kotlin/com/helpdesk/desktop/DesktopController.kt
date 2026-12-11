@@ -20,7 +20,8 @@ import com.helpdesk.jiraagent.data.TicketWorkflowAction
 import com.helpdesk.jiraagent.data.ZabbixApiClient
 import com.helpdesk.jiraagent.domain.JiraConnectionAlarm
 import com.helpdesk.jiraagent.domain.JiraConnectionAlarmChange
-import com.helpdesk.jiraagent.domain.JiraConnectionAlarmTracker
+import com.helpdesk.jiraagent.domain.JiraConnectionAlarmDebouncer
+import com.helpdesk.jiraagent.domain.sameJiraConnection
 import com.helpdesk.jiraagent.domain.JiraConnectionObservation
 import com.helpdesk.jiraagent.domain.BelarusWorkCalendar
 import com.helpdesk.jiraagent.domain.EngineerNameResolver
@@ -308,31 +309,42 @@ class DesktopController(
     private var systemRoomsAutoCleanedV70: Boolean = persisted.systemRoomsAutoCleanedV70
     private var onBringWindowToFront: (() -> Unit)? = null
     private var onSystemTrayNotify: ((title: String, message: String) -> Unit)? = null
-    private val jiraAlarmTracker = JiraConnectionAlarmTracker()
     private val jiraRefreshMutex = Mutex()
     private var jiraAlarmSpeechJob: Job? = null
+    private val jiraAlarmTracker = JiraConnectionAlarmDebouncer<AppSettings>(
+        scope = scope,
+        probe = { settings ->
+            apiClient.probeJiraReachability(settings).fold(
+                onSuccess = { JiraConnectionObservation.REACHABLE },
+                onFailure = { JiraConnectionAlarm.classify(it) }
+            )
+        },
+        onChange = { change ->
+            when (change) {
+                JiraConnectionAlarmChange.STARTED -> {
+                    _state.update { it.copy(jiraConnectionUnavailable = true) }
+                    runCatching { onSystemTrayNotify?.invoke("⚠ Help Desk недоступен", "Проверьте сеть, VPN и сервер Jira.") }
+                    DesktopSoundPlayer.playAlert(AlertSoundPreset.URGENT_ALARM)
+                    jiraAlarmSpeechJob?.cancel()
+                    jiraAlarmSpeechJob = scope.launch {
+                        delay(2_500L)
+                        if (_state.value.jiraConnectionUnavailable) DesktopSoundPlayer.speakJiraConnectionAlarm()
+                    }
+                }
+                JiraConnectionAlarmChange.RECOVERED -> {
+                    jiraAlarmSpeechJob?.cancel()
+                    _state.update { it.copy(jiraConnectionUnavailable = false) }
+                }
+                JiraConnectionAlarmChange.NONE -> Unit
+            }
+        }
+    )
 
     @Synchronized
     private fun observeJiraConnection(settings: AppSettings, observation: JiraConnectionObservation) {
         val current = _state.value.settings
-        if (!current.isConfigured || current.serverUrl.trim() != settings.serverUrl.trim()) return
-        when (jiraAlarmTracker.observe(observation)) {
-            JiraConnectionAlarmChange.STARTED -> {
-                _state.update { it.copy(jiraConnectionUnavailable = true) }
-                runCatching { onSystemTrayNotify?.invoke("⚠ Help Desk недоступен", "Проверьте сеть, VPN и сервер Jira.") }
-                DesktopSoundPlayer.playAlert(AlertSoundPreset.URGENT_ALARM)
-                jiraAlarmSpeechJob?.cancel()
-                jiraAlarmSpeechJob = scope.launch {
-                    delay(2_500L)
-                    if (_state.value.jiraConnectionUnavailable) DesktopSoundPlayer.speakJiraConnectionAlarm()
-                }
-            }
-            JiraConnectionAlarmChange.RECOVERED -> {
-                jiraAlarmSpeechJob?.cancel()
-                _state.update { it.copy(jiraConnectionUnavailable = false) }
-            }
-            JiraConnectionAlarmChange.NONE -> Unit
-        }
+        if (!current.isConfigured || !sameJiraConnection(current, settings)) return
+        jiraAlarmTracker.observe(settings, observation)
     }
 
     @Synchronized
@@ -1016,7 +1028,7 @@ class DesktopController(
                 wikiSearchResults = null, selectedWikiSpaceKey = null, wikiOfflinePagesCount = 0,
                 wikiOfflineAttachmentSummary = "", wikiOfflineSyncedAtLabel = "") }
         }
-        if (old.serverUrl.trim() != newSettings.serverUrl.trim() || !newSettings.isConfigured) resetJiraConnectionAlarm()
+        if (!sameJiraConnection(old, newSettings) || !newSettings.isConfigured) resetJiraConnectionAlarm()
         if (old.zabbixUrl.trim() != newSettings.zabbixUrl.trim() ||
             old.zabbixLogin.trim() != newSettings.zabbixLogin.trim()
         ) {

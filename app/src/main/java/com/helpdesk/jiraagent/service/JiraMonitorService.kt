@@ -110,6 +110,7 @@ class JiraMonitorService : Service() {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    repository.onJiraNetworkChanged()
                     val prevHandle = lastNetworkHandle
                     lastNetworkHandle = network.networkHandle
                     if (prevHandle != 0L && prevHandle != network.networkHandle) {
@@ -133,6 +134,7 @@ class JiraMonitorService : Service() {
                 }
 
                 override fun onLost(network: Network) {
+                    repository.onJiraNetworkChanged()
                     JiraApiClient.evictAllConnections()
                     ZabbixApiClient.evictAllConnections()
                 }

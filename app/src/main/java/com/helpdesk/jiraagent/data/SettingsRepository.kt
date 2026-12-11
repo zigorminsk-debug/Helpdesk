@@ -7,7 +7,9 @@ import androidx.security.crypto.MasterKey
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.helpdesk.jiraagent.domain.JiraConnectionAlarmChange
-import com.helpdesk.jiraagent.domain.JiraConnectionAlarmTracker
+import com.helpdesk.jiraagent.domain.JiraConnectionAlarmDebouncer
+import com.helpdesk.jiraagent.domain.JiraConnectionAlarm
+import com.helpdesk.jiraagent.domain.sameJiraConnection
 import com.helpdesk.jiraagent.domain.JiraConnectionObservation
 import com.helpdesk.jiraagent.notification.NotificationHelper
 import com.helpdesk.jiraagent.notification.TicketSpeechAnnouncer
@@ -44,6 +46,9 @@ import com.helpdesk.jiraagent.model.ZabbixDashboardSnapshot
 import com.helpdesk.jiraagent.model.ZabbixMutedRule
 import com.helpdesk.jiraagent.model.ZabbixProblem
 import com.helpdesk.jiraagent.widget.HelpCslAppWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,23 +123,38 @@ class SettingsRepository private constructor(context: Context) {
 
     private val _syncStatus = MutableStateFlow(SyncStatus())
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
-    private val jiraConnectionTracker = JiraConnectionAlarmTracker()
+    private val jiraAlarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jiraConnectionTracker = JiraConnectionAlarmDebouncer<AppSettings>(
+        scope = jiraAlarmScope,
+        probe = { settings ->
+            jiraApiClient.probeJiraReachability(settings).fold(
+                onSuccess = { JiraConnectionObservation.REACHABLE },
+                onFailure = { JiraConnectionAlarm.classify(it) }
+            )
+        },
+        onChange = { change ->
+            when (change) {
+                JiraConnectionAlarmChange.STARTED -> {
+                    val current = _appSettings.value
+                    _syncStatus.update { it.copy(jiraConnectionUnavailable = true) }
+                    NotificationHelper.showJiraConnectionAlarm(appContext)
+                    AlertSoundPlayer.playTicketAlert(appContext, current.copy(alertSoundPreset = AlertSoundPreset.URGENT_ALARM))
+                    TicketSpeechAnnouncer.announceJiraConnectionAlarm(appContext)
+                }
+                JiraConnectionAlarmChange.RECOVERED -> clearJiraAlarmEffects()
+                JiraConnectionAlarmChange.NONE -> Unit
+            }
+        }
+    )
 
     @Synchronized
     fun observeJiraConnection(settings: AppSettings, observation: JiraConnectionObservation) {
         val current = _appSettings.value
-        if (!current.isConfigured || current.serverUrl.trim() != settings.serverUrl.trim()) return
-        when (jiraConnectionTracker.observe(observation)) {
-            JiraConnectionAlarmChange.STARTED -> {
-                _syncStatus.update { it.copy(jiraConnectionUnavailable = true) }
-                NotificationHelper.showJiraConnectionAlarm(appContext)
-                AlertSoundPlayer.playTicketAlert(appContext, current.copy(alertSoundPreset = AlertSoundPreset.URGENT_ALARM))
-                TicketSpeechAnnouncer.announceJiraConnectionAlarm(appContext)
-            }
-            JiraConnectionAlarmChange.RECOVERED -> clearJiraAlarmEffects()
-            JiraConnectionAlarmChange.NONE -> Unit
-        }
+        if (!current.isConfigured || !sameJiraConnection(current, settings)) return
+        jiraConnectionTracker.observe(settings, observation)
     }
+
+    fun onJiraNetworkChanged() { jiraConnectionTracker.networkChanged() }
 
     private fun clearJiraAlarmEffects() {
         _syncStatus.update { it.copy(jiraConnectionUnavailable = false) }
@@ -581,8 +601,8 @@ class SettingsRepository private constructor(context: Context) {
             wikiOfflineStore.clearOfflineDatabase()
             wikiClient.clearSessionCache()
         }
+        if (!sameJiraConnection(_appSettings.value, newSettings) || !newSettings.isConfigured) resetJiraConnectionAlarm()
         _appSettings.value = newSettings.copy(adminChatIssueKey = newSettings.adminChatIssueKey.trim().uppercase())
-        if (serverChanged || !newSettings.isConfigured) resetJiraConnectionAlarm()
         runCatching { HelpCslAppWidgetProvider.requestUpdateAll(appContext) }
     }
 
